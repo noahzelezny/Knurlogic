@@ -36,6 +36,8 @@ def check_knob(name: str, value, window: int = 0):
         return groups.check_compact_knob(name, value)
     if name in groups.PROMPT_CACHE_KNOBS:
         return groups.check_prompt_cache_knob(name, value)
+    if name in groups.THERMAL_KNOBS:
+        return groups.check_thermal_knob(name, value)
     try:
         if name in ("KNURLOGIC_MTP", "KNURLOGIC_MTP_DYNAMIC",
                     "KNURLOGIC_VISION", "KNURLOGIC_GDN_COMPILE",

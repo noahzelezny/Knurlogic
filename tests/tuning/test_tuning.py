@@ -614,3 +614,30 @@ def test_env_readers_resolve_aliases_and_spellings():
     with pytest.raises(ValueError):
         knobs.env_int("KNURLOGIC_MTP_VERIFY", env=env, strict=True)
     assert knobs.knob_tier("KNURLOGIC_MTP_PROFILE") == "developer"
+
+
+def test_the_temperature_limit_is_off_or_a_sane_temperature():
+    from knurlogic.tuning import checks, groups
+    name = "KNURLOGIC_TEMP_LIMIT_C"
+    assert groups.THERMAL_KNOBS[name][0] == "off"     # off unless set
+    for ok in ("off", "", "85", "90"):
+        assert checks.check_knob(name, ok) is None, ok
+    for bad in ("hot", "5", "200"):
+        assert checks.check_knob(name, bad) is not None, bad
+    assert groups.temp_limit_c({name: "85"}) == 85.0
+    assert groups.temp_limit_c({}) is None
+
+
+def test_the_settings_page_offers_the_temperature_limit(tmp_path,
+                                                        monkeypatch):
+    from knurlogic.interfaces import documents
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    doc = documents.knurlogic_doc()
+    (row,) = doc["temperature"]["knobs"]
+    assert row["name"] == "KNURLOGIC_TEMP_LIMIT_C"
+    assert row["value"] == "off" and row["reach"] == "live"
+    assert "off" in row["values"] and "85" in row["values"]
+    got = documents.set_knurlogic(b'{"KNURLOGIC_TEMP_LIMIT_C": "85"}')
+    assert "error" not in got
+    assert documents.knurlogic_doc()["temperature"]["knobs"][0]["value"] \
+        == "85"

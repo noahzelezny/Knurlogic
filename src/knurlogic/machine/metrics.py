@@ -215,9 +215,11 @@ def _hid():
     return _HID
 
 
-def _temp_c():
-    """The hottest sensor, in °C. Temperature event type 15, its value
-    field 15 << 16. Off macOS, the hottest sensor the kernel reports."""
+def temp_c() -> float | None:
+    """The hottest sensor, in °C (None where none answers): what the page
+    shows and what engine/runtime/cooling pauses on. Temperature event
+    type 15, its value field 15 << 16. Off macOS, the hottest sensor the
+    kernel reports."""
     if sys.platform != "darwin":
         return _sensors_c()
     try:
@@ -260,7 +262,7 @@ def sample(memory_map=None) -> dict:
             "gpu_in_use_bytes": gpu_mem, "cpu_pct": _cpu_pct(),
             "memory_pct": _pressure(memory_map), "swap_bytes": swap(),
             "vm_pressure": _vm_pressure(),
-            "thermal": _thermal(), "temp_c": _temp_c()}
+            "thermal": _thermal(), "temp_c": temp_c()}
 
 
 def metrics(memory_map=None) -> dict:

@@ -51,10 +51,10 @@ def test_linux_temperature_is_the_hottest_sensor(monkeypatch):
     monkeypatch.setattr(metrics.psutil, "sensors_temperatures", lambda: {
         "k10temp": [t(current=61.25)], "nvme": [t(current=40.0),
                                                 t(current=0.0)]}, raising=False)
-    assert metrics._temp_c() == 61.2
+    assert metrics.temp_c() == 61.2
     monkeypatch.setattr(metrics.psutil, "sensors_temperatures", dict,
                         raising=False)
-    assert metrics._temp_c() is None
+    assert metrics.temp_c() is None
 
 
 def test_cpu_share_from_tick_counters(monkeypatch):

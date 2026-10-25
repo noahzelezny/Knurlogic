@@ -719,29 +719,34 @@ def knob_limit(artifact, name: str) -> dict:
     return {"max": w, "max_why": f"This model's maximum is {w:,} tokens."}
 
 
-def compaction_document(env=None) -> dict:
-    """Compaction's operator defaults (tuning/groups.COMPACT_KNOBS), each
-    value and what it does. Knurlogic-wide (tuning/preferences): one set
-    for every model, read per request by every running server, so each is
-    `live`. `env`: an environment to read instead of this process's under
-    the saved values."""
-    from knurlogic.tuning import groups, knobs, preferences
-    env = preferences.compaction_env(env)
+def _group_rows(group: dict, env: dict, reach_why: str) -> list[dict]:
+    """A knurlogic-wide group's knobs (tuning/groups) as settings rows:
+    each value, its default and what it does. Every one is `live`: read
+    per request (or per save, read-back or step) by every running server
+    on this machine."""
+    from knurlogic.tuning import knobs
     rows = []
-    for name, (default, values, unit, what, why) in \
-            groups.COMPACT_KNOBS.items():
+    for name, (default, values, unit, what, why) in group.items():
+        v = env.get(name) or default
         rows.append({
-            "name": name, "running": env.get(name) or default,
-            "would_be": default, "value": env.get(name) or default,
-            "default": default,
-            "changed": False, "tier": "reach",
+            "name": name, "running": v, "would_be": default, "value": v,
+            "default": default, "changed": False, "tier": "reach",
             "what": what, "why": why, "help": knobs.KNOB_HELP.get(name, ""),
-            "values": list(values), "unit": unit,
-            "reach": "live",
-            "reach_why": ("knurlogic-wide: every model server reads it for "
-                          "every request, so a change applies to the next "
-                          "one")})
-    return {"knobs": rows,
+            "values": list(values), "unit": unit, "reach": "live",
+            "reach_why": reach_why})
+    return rows
+
+
+def compaction_document(env=None) -> dict:
+    """Compaction's operator defaults (tuning/groups.COMPACT_KNOBS).
+    `env`: an environment to read instead of this process's under the
+    saved values."""
+    from knurlogic.tuning import groups, preferences
+    env = preferences.group_env(groups.COMPACT_KNOBS, env)
+    return {"knobs": _group_rows(
+                groups.COMPACT_KNOBS, env,
+                "knurlogic-wide: every model server reads it for every "
+                "request, so a change applies to the next one"),
             "effective": groups.compact_settings(env),
             "about": ("Harnesses ask with context_management (Anthropic's "
                       "compact_20260112, clear_tool_uses_20250919, "
@@ -752,10 +757,30 @@ def compaction_document(env=None) -> dict:
                       "the prompt's tokens against the window.")}
 
 
+def prompt_cache_document(env=None) -> dict:
+    """The disk prompt cache's settings (tuning/groups.PROMPT_CACHE_KNOBS)."""
+    from knurlogic.tuning import groups, preferences
+    return {"knobs": _group_rows(
+        groups.PROMPT_CACHE_KNOBS,
+        preferences.group_env(groups.PROMPT_CACHE_KNOBS, env),
+        "knurlogic-wide: read at every save and read-back of the prompt "
+        "cache on disk")}
+
+
+def temperature_document(env=None) -> dict:
+    """The temperature limit (tuning/groups.THERMAL_KNOBS)."""
+    from knurlogic.tuning import groups, preferences
+    return {"knobs": _group_rows(
+        groups.THERMAL_KNOBS,
+        preferences.group_env(groups.THERMAL_KNOBS, env),
+        "knurlogic-wide: every model server on this machine checks it "
+        "between steps, so a change applies within seconds")}
+
+
 def knurlogic_doc() -> dict:
     """The knurlogic-wide settings (tuning/preferences) on this machine:
-    what is saved, per-chip rounding with its trade-off, and
-    compaction."""
+    what is saved, per-chip rounding with its trade-off, compaction, the
+    prompt cache on disk and the temperature limit."""
     from knurlogic.tuning import knobs, preferences
     saved = preferences.get()
     name = preferences.PER_CHIP_ROUNDING
@@ -768,27 +793,8 @@ def knurlogic_doc() -> dict:
                                   "help": knobs.KNOB_HELP[name]},
             "compaction": compaction_document(),
             "prompt_cache": prompt_cache_document(),
+            "temperature": temperature_document(),
             "file": str(preferences.path())}
-
-
-def prompt_cache_document(env=None) -> dict:
-    """The disk prompt cache's settings (tuning/groups.PROMPT_CACHE_KNOBS),
-    each value and what it does. Knurlogic-wide (tuning/preferences): read
-    at each save, load and read-back, so each is `live`."""
-    from knurlogic.tuning import groups, knobs, preferences
-    env = preferences.prompt_cache_env(env)
-    rows = []
-    for name, (default, values, unit, what, why) in \
-            groups.PROMPT_CACHE_KNOBS.items():
-        v = env.get(name) or default
-        rows.append({
-            "name": name, "running": v, "would_be": default, "value": v,
-            "default": default, "changed": False, "tier": "reach",
-            "what": what, "why": why, "help": knobs.KNOB_HELP.get(name, ""),
-            "values": list(values), "unit": unit, "reach": "live",
-            "reach_why": ("knurlogic-wide: read at every save, load and "
-                          "read-back of the prompt cache on disk")})
-    return {"knobs": rows}
 
 
 def set_knurlogic(body) -> dict:

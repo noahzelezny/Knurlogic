@@ -36,6 +36,7 @@ from knurlogic.tuning import knobs
 
 from . import prompt as P
 from .control_tokens import control_machine
+from .cooling import Cooling
 from .executor import (
     Admission,
     Checkpoint,
@@ -270,6 +271,9 @@ class Scheduler(MemoryGuard, PromptCacheCommands):
         #: prompt-cache entries restored from disk at this load and not yet
         #: served: {tuple(tokens): {"tokens", "read_ms"}}
         self._restored: dict = {}
+        #: the operator's temperature limit, checked before each step
+        #: (engine/runtime/cooling)
+        self.cooling = Cooling()
         #: the loaded model's disk key, and {tuple(tokens): {"file",
         #: "owner"}} of its key directory's files: what an admission reads
         #: back on demand (_read_back), kept current at each save and drop
@@ -1101,6 +1105,7 @@ class Scheduler(MemoryGuard, PromptCacheCommands):
     def _step(self) -> None:
         ex = self._ex
         assert ex is not None
+        self._cool()
         ctx = self._context()
         nxt = self._next_admission()
         chunk = None
@@ -1191,6 +1196,19 @@ class Scheduler(MemoryGuard, PromptCacheCommands):
         for r in self._rows.values():
             if (spans := getattr(r.job, "spans", None)) is not None:
                 spans.to(step_bucket(r.prefilling, "host"), now)
+
+    def _cool(self) -> None:
+        """The temperature limit's pause, before a step (on a split, before
+        rank 0's exchange: every rank waits outside a step). The time is
+        charged to each request in flight as `cooling`."""
+        t0 = time.perf_counter()
+        if not self.cooling():
+            return
+        now = time.perf_counter()
+        for r in self._rows.values():
+            if (spans := getattr(r.job, "spans", None)) is not None:
+                spans.to(step_bucket(not r.first, "gap"), t0)
+                spans.to("cooling", now)
 
     def _done(self, uid: int) -> None:
         row = self._rows.pop(uid, None)

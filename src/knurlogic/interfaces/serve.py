@@ -598,7 +598,11 @@ def _apply_fn(L: Launch, live_env: dict):
 
     from knurlogic.interfaces.http import lifecycle
     from knurlogic.tuning import preferences
-    from knurlogic.tuning.groups import COMPACT_KNOBS, PROMPT_CACHE_KNOBS
+    from knurlogic.tuning.groups import (
+        COMPACT_KNOBS,
+        PROMPT_CACHE_KNOBS,
+        THERMAL_KNOBS,
+    )
     resolve_for = _resolve_for(L)
 
     def apply(query, body):
@@ -613,8 +617,8 @@ def _apply_fn(L: Launch, live_env: dict):
         # side (context_management/compaction): the environment is the setting
         # -- and they are knurlogic-wide (tuning/preferences): a change
         # here is saved for every server on this machine, not this one's
-        cur = preferences.compaction_env(preferences.prompt_cache_env())
-        wide = {**COMPACT_KNOBS, **PROMPT_CACHE_KNOBS}
+        wide = {**COMPACT_KNOBS, **PROMPT_CACHE_KNOBS, **THERMAL_KNOBS}
+        cur = preferences.group_env(wide)
         compact = {k: str(v) for k, v in want.items()
                    if k in wide and str(v) != cur.get(k, wide[k][0])}
         want = {k: str(v) for k, v in want.items()

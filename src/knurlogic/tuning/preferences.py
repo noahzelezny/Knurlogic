@@ -2,9 +2,10 @@
 
 Beside the strategy (the default launch preset): a custom set is that preset
 plus explicit values for its rows (tuning/presets.PRESET_ROWS), and compaction
-(tuning/groups.COMPACT_KNOBS, read per request by every server) and
-per-chip rounding (KNURLOGIC_PER_CHIP_ROUNDING, read at launch; unset
-means the preset decides). Kept in ~/.config/knurlogic/settings.json
+(tuning/groups.COMPACT_KNOBS, read per request by every server), the
+prompt cache on disk and the temperature limit (PROMPT_CACHE_KNOBS,
+THERMAL_KNOBS), and per-chip rounding (KNURLOGIC_PER_CHIP_ROUNDING, read
+at launch; unset means the preset decides). Kept in ~/.config/knurlogic/settings.json
 (XDG_CONFIG_HOME honoured). A saved value beats the same name in a
 server's environment; an explicit --set of per-chip rounding still beats
 it at that launch. Stdlib only.
@@ -17,13 +18,17 @@ from pathlib import Path
 
 from knurlogic.machine import files, paths
 from knurlogic.tuning.checks import check_knob
-from knurlogic.tuning.groups import COMPACT_KNOBS, PROMPT_CACHE_KNOBS
+from knurlogic.tuning.groups import (
+    COMPACT_KNOBS,
+    PROMPT_CACHE_KNOBS,
+    THERMAL_KNOBS,
+)
 from knurlogic.tuning.presets import MTP_MODE, PRESET_ROW_NAMES
 
 PER_CHIP_ROUNDING = "KNURLOGIC_PER_CHIP_ROUNDING"
 #: every name kept here
 NAMES = (PER_CHIP_ROUNDING,) + PRESET_ROW_NAMES + tuple(COMPACT_KNOBS) + \
-    tuple(PROMPT_CACHE_KNOBS)
+    tuple(PROMPT_CACHE_KNOBS) + tuple(THERMAL_KNOBS)
 
 
 def path() -> Path:
@@ -110,20 +115,11 @@ def launch_sets(sets: dict | None) -> dict:
     return out
 
 
-def prompt_cache_env(env=None) -> dict:
-    """The environment the disk prompt cache reads
-    (engine/prompt_cache/disk): `env` (os.environ by default) with the
-    saved knurlogic-wide values over it."""
+def group_env(group: dict, env=None) -> dict:
+    """The environment a knurlogic-wide group's reader sees (COMPACT_KNOBS,
+    PROMPT_CACHE_KNOBS, THERMAL_KNOBS): `env` (os.environ by default) with
+    the values saved for that group over it."""
     import os
     base = dict(os.environ if env is None else env)
-    base.update({k: v for k, v in get().items() if k in PROMPT_CACHE_KNOBS})
-    return base
-
-
-def compaction_env(env=None) -> dict:
-    """The environment compaction reads: `env` (os.environ by default) with
-    the saved knurlogic-wide values over it."""
-    import os
-    base = dict(os.environ if env is None else env)
-    base.update({k: v for k, v in get().items() if k in COMPACT_KNOBS})
+    base.update({k: v for k, v in get().items() if k in group})
     return base

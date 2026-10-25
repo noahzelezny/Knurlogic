@@ -118,7 +118,8 @@ def _env() -> dict:
     environment."""
     try:
         from knurlogic.tuning import preferences
-        return preferences.prompt_cache_env()
+        from knurlogic.tuning.groups import PROMPT_CACHE_KNOBS
+        return preferences.group_env(PROMPT_CACHE_KNOBS)
     except (OSError, ValueError, ImportError):
         return dict(os.environ)
 

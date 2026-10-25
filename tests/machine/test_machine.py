@@ -85,7 +85,7 @@ def test_temperature_reads_none_when_the_sensor_api_is_gone(monkeypatch):
     from knurlogic.machine import metrics
     monkeypatch.setattr(metrics, "_hid",
                         lambda: (_ for _ in ()).throw(OSError("moved")))
-    assert metrics._temp_c() is None
+    assert metrics.temp_c() is None
 
 
 def test_swap_counts_only_under_pressure_or_while_growing():

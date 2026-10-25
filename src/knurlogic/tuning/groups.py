@@ -1,6 +1,7 @@
 """Knurlogic-wide knob groups read per request rather than at launch:
-server-side compaction (context_management/compaction.py) and the prompt
-cache on disk (engine/prompt_cache/disk). Each table is (default, values,
+server-side compaction (context_management/compaction.py), the prompt
+cache on disk (engine/prompt_cache/disk) and the temperature limit
+(engine/runtime/cooling). Each table is (default, values,
 unit, what, why); each group has its own check.
 """
 
@@ -114,8 +115,10 @@ PROMPT_CACHE_KNOBS = {
     "KNURLOGIC_PROMPT_CACHE_DISK": (
         "on", ["on", "off"], "",
         "let a client save prompt caches to disk (POST "
-        "/v1/prompt-cache/save or /park) and restore them when that model "
-        "loads again; nothing is saved unless a client asks",
+        "/v1/prompt-cache/save or /park) and read them back -- when a "
+        "request continues one, or a client asks (/v1/prompt-cache/restore); "
+        "nothing is saved unless a client asks, and loading a model "
+        "restores none",
         "on lets a coordinator turn a reload's re-prefill into a disk read "
         "(a 110k-token session took ~13.5 min to prefill at 136 tok/s; an "
         "SSD reads its cache in seconds), at the cost of disk space up to "
@@ -135,7 +138,7 @@ PROMPT_CACHE_KNOBS = {
     "KNURLOGIC_PROMPT_CACHE_CONVERT": (
         "down", ["down", "both", "off"], "",
         "convert a saved prompt cache of another KV width (KV bits) when "
-        "the model loads or reads it back: down turns 16-bit entries into "
+        "the model reads it back: down turns 16-bit entries into "
         "the quantized width the model now runs, both also turns quantized "
         "entries back into 16-bit, off leaves them; the converted entry "
         "replaces the old one",
@@ -147,8 +150,8 @@ PROMPT_CACHE_KNOBS = {
     "KNURLOGIC_PROMPT_CACHE_ANY_QUANT": (
         "on", ["on", "off"], "",
         "use a saved prompt cache of another quant of the same model (same "
-        "architecture and tokenizer) when the model loads or reads it "
-        "back; the other quant's entry is read, never moved or deleted",
+        "architecture and tokenizer) when the model reads it back; the "
+        "other quant's entry is read, never moved or deleted",
         "continuing from another quant's cache takes seconds where "
         "re-reading the prompt takes minutes; the next tokens differ from "
         "a re-read by about half of what the two quants differ anyway "
@@ -185,4 +188,45 @@ def check_prompt_cache_knob(name: str, value):
         return f"{name}={s!r}: not a number"
     if v < 0 or (name == "KNURLOGIC_PROMPT_CACHE_TTL_H" and v <= 0):
         return f"{name}={s}: must be more than 0"
+    return None
+
+
+# --- the temperature limit (engine/runtime/cooling) -------------------------
+# Knurlogic-wide and set on every machine together (Settings -> Knurlogic ->
+# Temperature), but each machine pauses on its own sensors: on a split the
+# hot rank's pause holds the others in their next collective, so the whole
+# ring waits. Read live (tuning/preferences over the environment).
+THERMAL_KNOBS = {
+    # name: (default, values, unit, what, why)
+    "KNURLOGIC_TEMP_LIMIT_C": (
+        "off", ["off", "75", "80", "85", "90", "95"], "°C",
+        "pause generation between steps while this machine's hottest "
+        "sensor is at or over this temperature, until it is 10 °C cooler "
+        "(at most 2 minutes a pause)",
+        "the OS throttles on its own near 90-100 °C on Apple Silicon; a "
+        "limit under that keeps a long generation from holding the gear "
+        "at its redline, at the cost of the pauses (each shows in the "
+        "request's timing as cooling). Off (the default): no pause; the "
+        "OS's own throttling is the only limit (Noah, 2026-10-25)."),
+}
+
+
+def temp_limit_c(env) -> float | None:
+    """The limit in °C from `env`, or None when it is off or unset."""
+    v = str(env.get("KNURLOGIC_TEMP_LIMIT_C") or "off").strip().lower()
+    return None if v in ("", "off") else float(v)
+
+
+def check_thermal_knob(name: str, value) -> str | None:
+    """None when `value` is one the temperature limit may take, else why
+    not."""
+    s = str(value if value is not None else "").strip().lower()
+    if s in ("", "off"):
+        return None
+    try:
+        v = float(s)
+    except ValueError:
+        return f"{name}={s!r}: off or a temperature in °C"
+    if not 40 <= v <= 110:
+        return f"{name}={s}: between 40 and 110 °C"
     return None

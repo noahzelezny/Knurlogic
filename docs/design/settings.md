@@ -2,13 +2,28 @@
 
 ## knurlogic/tuning/preferences.py
 
-Beside the strategy (the default launch preset), two kinds of setting are
-not a model's to vary and so are not kept per base model:
+Beside the strategy (the default launch preset), these settings are not a
+model's to vary and so are not kept per base model:
 
 - **compaction** (`tuning/groups.COMPACT_KNOBS`) -- how a server compacts
   a long conversation. Policy, not a property of any model. Every model
   server on the machine reads it per request, so a change applies to the
   next request of every running model.
+- **the prompt cache on disk** (`tuning/groups.PROMPT_CACHE_KNOBS`) --
+  one cache directory holds every model's saves, so one budget and one
+  TTL cover them all; read at each save and read-back.
+- **the temperature limit** (`KNURLOGIC_TEMP_LIMIT_C`,
+  `tuning/groups.THERMAL_KNOBS`; off unless set, Noah 2026-10-25) --
+  pause generation between steps while this machine's hottest sensor
+  (`machine/metrics.temp_c`, what the page shows) is at or over the limit,
+  until it is 10 °C cooler or 2 minutes have passed
+  (`engine/runtime/cooling`). Set on every machine together, but each
+  pauses on its own sensors: on a split every rank checks before its
+  step's exchange, so a hot rank holds the others waiting outside a step
+  -- the page's stall watch (cluster/jobs.Watch) counts only busy ranks,
+  and liveness is the kernel's keepalive, so a pause never reads as a
+  stall. The time shows in each request's timing as `cooling`. Read
+  every few seconds, so a change applies at once.
 - **per-chip rounding** (`KNURLOGIC_PER_CHIP_ROUNDING`; on, the default,
   lets each chip run its own fastest kernel; off rounds the same on every
   chip) -- a property of the cluster's hardware mix, not of a model; only

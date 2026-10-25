@@ -4,10 +4,11 @@ import {SEQ, machines, nextSeq} from './index.js';
 import {getJSON, peekURL} from '../../api.js';
 import {SKEEP} from './keep.js';
 
-// --- knurlogic: presets and compaction ---------------------------------------
+// --- knurlogic: presets, compaction, prompt cache, temperature ---------------
 // Knurlogic settings, saved to every machine: the preset every model
-// launches with (and per-chip rounding beside it), and how a server
-// compacts a long conversation. Memory (the allowance, the wired limit) is
+// launches with (and per-chip rounding beside it), how a server compacts a
+// long conversation, the prompt cache on disk, and the temperature limit.
+// Memory (the allowance, the wired limit) is
 // each machine's, under Cluster. A base model's own Preset (Models) still
 // beats this one.
 let SKN=SKEEP.kn||'strategy';
@@ -15,11 +16,10 @@ function keepKn(){ try{ const k=JSON.parse(sessionStorage.getItem('kl.settings')
   k.kn=SKN; sessionStorage.setItem('kl.settings', JSON.stringify(k)) }catch(e){} }
 function showKnurlogic(){
   const L=$('setlist'), ms=machines();
-  if(!['strategy','compaction','prompt_cache'].includes(SKN)) SKN='strategy';
+  if(!['strategy',...Object.keys(GROUPS)].includes(SKN)) SKN='strategy';
   const it=(id,name,sub)=>`<div class="fam" data-k="${id}" aria-current="${id===SKN}">${esc(name)}<small>${esc(sub)}</small></div>`;
   L.innerHTML=it('strategy','Presets','')+
-    it('compaction','Compaction','')+
-    it('prompt_cache','Prompt cache','');
+    Object.entries(GROUPS).map(([k,g])=>it(k,g.heading,'')).join('');
   L.querySelectorAll('[data-k]').forEach(v=>v.onclick=()=>{
     if(v.dataset.k===SKN) return;
     SKN=v.dataset.k; keepKn();
@@ -28,8 +28,7 @@ function showKnurlogic(){
   });
   keepKn(); showKnOf(ms);
 }
-function showKnOf(ms){ return SKN==='compaction' ? showCompaction(ms)
-  : SKN==='prompt_cache' ? showPromptCache(ms) : showStrategy(ms) }
+function showKnOf(ms){ return GROUPS[SKN] ? showGroup(ms, SKN) : showStrategy(ms) }
 // Each machine's own documents: /strategy.json and /knurlogic.json here, a
 // peer's through its /settings.json (/peek reads nothing else).
 async function knDocs(ms){
@@ -150,41 +149,37 @@ async function showStrategy(ms){
   el.querySelectorAll('.prow select').forEach(x=>x.onchange=()=>{ V[x.name]=x.value; put() });
   wireGks(el); show();
 }
-// Compaction: one set for every model on every machine. Every model server
-// reads it per request, so a change applies to the next request of every
-// running model, and to every model launched later.
-async function showCompaction(ms){
-  const el=$('machbody'), seq=nextSeq();
+// The knurlogic-wide groups past the presets: one set for every model on
+// every machine, each a row of native selects (/knurlogic.json's group).
+// `label` turns a value into its option text.
+const GROUPS={
+  // compaction: read per request by every model server
+  compaction:{heading:'Compaction', missing:'knurlogic-wide compaction',
+    title:{KNURLOGIC_COMPACT_AUTO:'Compact unasked', KNURLOGIC_COMPACT_TRIGGER:'Auto compact',
+      KNURLOGIC_COMPACT_KEEP_TURNS:'Keep recent', KNURLOGIC_COMPACT_TOOL_RESULTS:'Dropped tool results'},
+    label:(v,u)=>v+(u?' '+u:'')},
+  // the prompt cache on disk: read at each save and read-back
+  prompt_cache:{heading:'Prompt cache', missing:'knurlogic-wide prompt-cache settings',
+    title:{KNURLOGIC_PROMPT_CACHE_DISK:'Save to disk', KNURLOGIC_PROMPT_CACHE_DISK_GB:'Disk budget',
+      KNURLOGIC_PROMPT_CACHE_TTL_H:'Keep unused', KNURLOGIC_PROMPT_CACHE_CONVERT:'Convert KV bits',
+      KNURLOGIC_PROMPT_CACHE_ANY_QUANT:'Any quant'},
+    label:(v,u)=>v===''?'auto':v+(u?' '+u:'')},
+  // each machine pauses on its own sensors; on a split the hottest one
+  // holds the ring (engine/runtime/cooling)
+  temperature:{heading:'Temperature', missing:'the temperature limit',
+    title:{KNURLOGIC_TEMP_LIMIT_C:'Pause at'},
+    label:(v,u)=>v==='off'?'off':v+(u?' '+u:'')},
+};
+async function showGroup(ms, key){
+  const el=$('machbody'), seq=nextSeq(), g=GROUPS[key];
   el.innerHTML='<div class="msg">reading…</div>';
   const docs=await knDocs(ms);
   if(seq!==SEQ) return;
-  const kn=docs[0].knurlogic||{}, cp=kn.compaction;
-  if(!cp){ el.innerHTML=`<div class="msg">${esc(kn.error||'this page predates knurlogic-wide compaction')}</div>`; return }
-  const ks=cp.knobs||[];
-  const TITLE={KNURLOGIC_COMPACT_AUTO:'Compact unasked', KNURLOGIC_COMPACT_TRIGGER:'Auto compact',
-    KNURLOGIC_COMPACT_KEEP_TURNS:'Keep recent', KNURLOGIC_COMPACT_TOOL_RESULTS:'Dropped tool results'};
-  el.innerHTML=`<div class="sgrp"><div class="shd">Compaction</div>
-    <div class="gks">${ks.map(k=>gsel(k.name, TITLE[k.name]||k.name, k.help||k.what, k.help?'':k.why,
-      k.values.map(v=>({v, t:v+(k.unit?' '+k.unit:'')})), k.value, k.default)).join('')}</div>
-  </div>`;
-  wireGks(el);
-}
-// The prompt cache on disk: one set for every model on every machine, read
-// at each save, load and read-back.
-async function showPromptCache(ms){
-  const el=$('machbody'), seq=nextSeq();
-  el.innerHTML='<div class="msg">reading…</div>';
-  const docs=await knDocs(ms);
-  if(seq!==SEQ) return;
-  const kn=docs[0].knurlogic||{}, pc=kn.prompt_cache;
-  if(!pc){ el.innerHTML=`<div class="msg">${esc(kn.error||'this page predates knurlogic-wide prompt-cache settings')}</div>`; return }
-  const ks=pc.knobs||[];
-  const TITLE={KNURLOGIC_PROMPT_CACHE_DISK:'Save to disk', KNURLOGIC_PROMPT_CACHE_DISK_GB:'Disk budget',
-    KNURLOGIC_PROMPT_CACHE_TTL_H:'Keep unused', KNURLOGIC_PROMPT_CACHE_CONVERT:'Convert KV bits',
-    KNURLOGIC_PROMPT_CACHE_ANY_QUANT:'Any quant'};
-  el.innerHTML=`<div class="sgrp"><div class="shd">Prompt cache</div>
-    <div class="gks">${ks.map(k=>gsel(k.name, TITLE[k.name]||k.name, k.help||k.what, k.help?'':k.why,
-      k.values.map(v=>({v, t:v===''?'auto':v+(k.unit?' '+k.unit:'')})), k.value, k.default)).join('')}</div>
+  const kn=docs[0].knurlogic||{}, doc=kn[key];
+  if(!doc){ el.innerHTML=`<div class="msg">${esc(kn.error||'this page predates '+g.missing)}</div>`; return }
+  el.innerHTML=`<div class="sgrp"><div class="shd">${esc(g.heading)}</div>
+    <div class="gks">${(doc.knobs||[]).map(k=>gsel(k.name, g.title[k.name]||k.name, k.help||k.what, k.help?'':k.why,
+      k.values.map(v=>({v, t:g.label(v,k.unit)})), k.value, k.default)).join('')}</div>
   </div>`;
   wireGks(el);
 }

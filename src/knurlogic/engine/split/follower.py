@@ -194,7 +194,14 @@ def follow(model, tokenizer, model_key, link: Link, *, prompt_cache_size: int,
             ex = LocalExecutor(gen)
         return ex
 
+    from knurlogic.engine.runtime.cooling import Cooling
+    cool = Cooling()
     while True:
+        # the operator's temperature limit, before this step's exchange: a
+        # pause here holds rank 0 (and any other follower) waiting on the
+        # exchange, outside a step, so the page never reads it as a stall
+        # (cluster/jobs.Watch counts only busy ranks)
+        cool()
         _, data = link.exchange(mark.over(), None)
         plan = P.decode(data) if data else {"ops": []}
         halt = park = False

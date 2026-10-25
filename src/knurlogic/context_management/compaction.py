@@ -54,11 +54,11 @@ def settings(env=None) -> dict:
     environment under the knurlogic-wide ones (tuning/preferences), read
     per request so a change in Settings -> Knurlogic applies to the next
     request of every running server."""
-    from knurlogic.tuning.groups import compact_settings
+    from knurlogic.tuning.groups import COMPACT_KNOBS, compact_settings
     if env is not None:
         return compact_settings(env)
     from knurlogic.tuning import preferences
-    return compact_settings(preferences.compaction_env())
+    return compact_settings(preferences.group_env(COMPACT_KNOBS))
 
 
 def _trigger(edit: E.Compact, window: int, cfg: dict) -> int:

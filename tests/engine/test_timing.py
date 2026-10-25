@@ -55,6 +55,7 @@ def _bare(**host):
     s._rows, s._chunk_of = {}, {}
     s.tensor = None
     s.prefill_step_size = 2048
+    s.cooling = lambda: 0.0         # no temperature limit
     return s
 
 
@@ -134,6 +135,32 @@ def test_the_step_loop_partitions_a_request():
     assert t["queue_ms"] == round(t["queue_s"] * 1000, 1)
     assert t["prefill_ms"] >= 20 and t["decode_ms"] >= 20
     assert t.get("decode_tps") == t.get("decode_tok_s")
+
+
+def test_a_temperature_pause_is_charged_as_cooling():
+    """engine/runtime/cooling: a pause before a step shows in each request
+    in flight as its own bucket, and the partition still adds up."""
+    s = _bare(model_key="m")
+    s._reset_peak = lambda: 0
+    s._measure = lambda *a, **k: None
+    s._learn = lambda *a, **k: None
+    s.cache = NS(insert=lambda *a, **k: None)
+    s._ex = _Ex()
+
+    def hot():
+        time.sleep(0.03)
+        return 0.03
+    s.cooling = hot
+    job = s.submit(S.Job(P.ChatRequest(), P.PromptArgs()))
+    s._rows = {1: S._Row(job, _Text(), [], admitted=time.perf_counter())}
+    s._step()
+    s._step()
+    kind, usage = job.outbox.get_nowait()
+    while kind != "done":
+        kind, usage = job.outbox.get_nowait()
+    t = usage["knurlogic"]["timing"]
+    assert t["spans_s"]["cooling"] >= 0.06       # both steps paused
+    assert abs(t["spans_unaccounted_s"]) < 1e-3
 
 
 def test_a_bare_job_like_object_is_still_accepted():
