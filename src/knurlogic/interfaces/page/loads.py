@@ -47,7 +47,14 @@ def load_fn(serve_port: int):
         nodes = req.get("nodes")
         if act == "load" and isinstance(nodes, list) and len(nodes) >= 2:
             return _then_refresh(cluster_launch(req, serve_port))
-        if act == "load" and isinstance(nodes, list) and len(nodes) == 1:
+        if act == "unload" and isinstance(nodes, list) and len(nodes) != 1:
+            # an unload ignoring `nodes` acted on this machine: Chuck sent
+            # nodes: [the M4] and stopped the M3's embedder (2026-11-02)
+            return {"error": "an unload names one machine: \"node\" (or "
+                             "\"nodes\" with one id); a model split over "
+                             "several stops by its \"job\""}
+        if act in ("load", "unload") and isinstance(nodes, list) \
+                and len(nodes) == 1:
             req = {k: v for k, v in req.items()
                    if k not in ("nodes", "split", "link")}
             req["node"] = nodes[0]

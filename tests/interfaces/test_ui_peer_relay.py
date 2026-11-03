@@ -319,6 +319,28 @@ def test_a_local_unload_of_nothing_it_started_is_refused(monkeypatch):
         assert "did not start" in out["error"]
 
 
+def test_an_unload_naming_another_machine_goes_there_not_here(monkeypatch):
+    """`nodes` with one id is that machine, for an unload as for a load:
+    ignored, it stopped this Mac's own server on the same port (Chuck,
+    2026-11-02: nodes [the M4], port 8080 -> the M3's embedder)."""
+    sent, stopped = [], []
+    monkeypatch.setattr(page_loads, "forward_launch",
+                        lambda req, *a, **k: sent.append(req) or {"ok": 1})
+    monkeypatch.setattr(page_loads.spawn, "stop",
+                        lambda port: stopped.append(port) or {"stopped": port})
+    monkeypatch.setattr(page_router, "refresh_targets", lambda: None)
+    from knurlogic.machine import identity
+    monkeypatch.setitem(identity._ID, "id", "m3")
+    out = page_loads.load_fn(8080)({}, json.dumps(
+        {"action": "unload", "port": 8080, "nodes": ["m4"]}).encode())
+    assert out == {"ok": 1} and not stopped
+    assert sent[0]["node"] == "m4" and "nodes" not in sent[0]
+    for nodes in (["m4", "m3"], []):
+        out = page_loads.load_fn(8080)({}, json.dumps(
+            {"action": "unload", "port": 8080, "nodes": nodes}).encode())
+        assert "one machine" in out["error"] and not stopped
+
+
 def test_a_peer_named_with_peer_by_hostname_is_trusted_at_its_address(
         monkeypatch):
     """`--peer bobs-mac.local` compared the NAME with the connection's numeric
