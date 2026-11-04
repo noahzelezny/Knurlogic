@@ -139,8 +139,11 @@ resets at..."}}`, a `refused` ledger row, and the page shows it.
 Prefill progress is already on the wire for OpenAI streaming: the
 scheduler's hook puts `("progress", (done, total))` on the job outbox per
 chunk (`engine/runtime/scheduler.py:1206`) and `http/openai.py:336` writes
-`: keepalive <done>/<total>`. The Messages path flattens it to a bare
-`ping` (`http/messages.py:326`). Promote it to a named event on every
+`: keepalive <done>/<total>`; while queued it writes `: keepalive queued`,
+and once decoding, `: keepalive generating` after `KEEPALIVE_S` (5 s)
+without bytes -- excluded reasoning and a tool call still being parsed
+write nothing (`http/openai.py` `_next_event`). The Messages path flattens
+each to a bare `ping` (`http/messages.py`). Promote it to a named event on every
 streaming API:
 
 ```

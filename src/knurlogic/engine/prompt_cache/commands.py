@@ -297,6 +297,8 @@ class PromptCacheCommands:
         cache, from whichever format holds it; False when nothing could be
         read (gone or corrupt: a miss, dropped from the index)."""
         from knurlogic.engine.prompt_cache import disk as prompt_disk
+        if self._disk_key is None:
+            return False        # nothing on disk is this model's
         f = Path(self._disk_index[best]["file"])
         st = self._store
         if f.is_dir() and st is not None and f.name in st.pending:
@@ -472,9 +474,9 @@ class PromptCacheCommands:
         mine = [t for t, v in self._disk_index.items()
                 if (v.get("owner") or {}).get("session") == c.session]
         best = max(mine, key=len, default=None)
-        got = best is not None and self._read_entry(best)
-        return {"session": c.session, "restored": int(got),
-                "tokens": len(best) if got else 0}
+        if best is None or not self._read_entry(best):
+            return {"session": c.session, "restored": 0, "tokens": 0}
+        return {"session": c.session, "restored": 1, "tokens": len(best)}
 
     def _cmd_pin(self, c: Command) -> dict:
         assert c.session is not None    # pin_prompt_cache sets it

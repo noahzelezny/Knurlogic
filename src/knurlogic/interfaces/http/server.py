@@ -251,7 +251,7 @@ class App(CompactingChat):
 #: queue and then prefill for nobody (2026-10-05: a dead caller's 55k-token
 #: prompt prefilled for ~7 min ahead of a live one, which got no bytes for
 #: 600 s, timed out, and retried behind its own ghost).
-QUEUED_KEEPALIVE_S = 5.0
+QUEUED_KEEPALIVE_S = O.KEEPALIVE_S
 
 
 def queued(job, reply, sched=None):

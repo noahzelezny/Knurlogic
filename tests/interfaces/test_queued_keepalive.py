@@ -61,3 +61,54 @@ def test_a_refusal_after_the_200_is_an_error_event(monkeypatch):
     assert out[-1] == b"data: [DONE]\n\n"
     assert b"error" in out[-2]
     assert job.cancelled
+
+
+def _decoding(monkeypatch, *events):
+    """A real chat stream (openai.Reply.events) whose reasoning the client
+    excludes, fed `events` in turn: ("wait", s) sleeps first."""
+    import threading
+    import time
+
+    from knurlogic.engine.runtime.request import Delta
+    from knurlogic.interfaces.http import openai as O
+    monkeypatch.setattr(O, "KEEPALIVE_S", 0.05)
+    job, ctx = O.build_job({"messages": [{"role": "user", "content": "hi"}],
+                            "stream": True, "reasoning": {"exclude": True}},
+                           chat=True, translate=lambda body, kw: (kw, None))
+    reply = O.Reply(job, ctx)
+
+    def feed():
+        for e in events:
+            if e[0] == "wait":
+                time.sleep(e[1])
+            else:
+                job.outbox.put(e)
+    threading.Thread(target=feed, daemon=True).start()
+    first = job.outbox.get(timeout=5)
+    return list(reply.events(first)), Delta
+
+
+def test_a_silent_decode_is_kept_alive(monkeypatch):
+    """Excluded reasoning shows nothing and a tool call being parsed puts
+    nothing in the outbox; either way, past KEEPALIVE_S without bytes the
+    stream writes a keepalive comment, so a client's idle-read timeout
+    never fires on a request that is generating (Chuck, 2026-11-03)."""
+    from knurlogic.engine.runtime.request import Delta
+    think = ("delta", Delta(reasoning="hmm "))
+    out, _ = _decoding(monkeypatch, think, ("wait", 0.08), think,
+                       ("wait", 0.2),                 # nothing at all
+                       ("delta", Delta(content="ok", finish="stop")),
+                       ("done", {"prompt_tokens": 1, "completion_tokens": 3}))
+    keep = [c for c in out if c.startswith(b": keepalive generating")]
+    assert len(keep) >= 2
+    assert not any(b"hmm" in c for c in out)          # still excluded
+    assert out[-1] == b"data: [DONE]\n\n"
+    assert any(b'"ok"' in c for c in out)
+
+
+def test_a_talking_stream_writes_no_keepalives(monkeypatch):
+    from knurlogic.engine.runtime.request import Delta
+    out, _ = _decoding(monkeypatch, ("delta", Delta(content="a")),
+                       ("delta", Delta(content="b", finish="stop")),
+                       ("done", {"prompt_tokens": 1, "completion_tokens": 2}))
+    assert not any(c.startswith(b": keepalive") for c in out)

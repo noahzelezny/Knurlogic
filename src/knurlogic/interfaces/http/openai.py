@@ -11,6 +11,7 @@ the handler waits for the Job's first event before choosing the status.
 from __future__ import annotations
 
 import json
+import queue
 import time
 import uuid
 from collections.abc import Callable, Iterator
@@ -18,6 +19,14 @@ from typing import Any
 
 from knurlogic.engine.runtime import prompt as P
 from knurlogic.engine.runtime.scheduler import Job
+
+#: the most a stream goes without bytes once its answer has started: a
+#: keepalive comment fills the silence. Decoding can write nothing for
+#: minutes -- reasoning the client excludes, a tool call sent only once it
+#: is complete -- and a client's idle-read timer cannot tell that from a
+#: dead server (Chuck, 2026-11-03: 197 s of hidden reasoning and a tool
+#: call, 120 s timeout, ReadTimeout on a healthy request)
+KEEPALIVE_S = 5.0
 
 
 class ApiError(Exception):
@@ -273,6 +282,8 @@ class Reply:
         self.record = ctx.get("record")
         #: (perf_counter, done) at the first progress
         self._pace: tuple[float, int] | None = None
+        #: when the stream last wrote bytes (_sse), for its keepalives
+        self._sent = time.monotonic()
 
     def _closed(self, usage, finish) -> None:
         if self.record is not None:
@@ -425,10 +436,25 @@ class Reply:
                 e = status_of(val)
                 yield sse_data(e.body())
                 break
-            ev = self.job.outbox.get()
+            ev = yield from self._next_event()
         yield b"data: [DONE]\n\n"
 
+    def _next_event(self):
+        """The job's next event, writing a keepalive comment whenever
+        KEEPALIVE_S passes without bytes (`_sent`, set by `_sse`): after
+        deltas that showed nothing (reasoning the client excludes) and
+        while no event comes at all (a tool call still being parsed)."""
+        while True:
+            if time.monotonic() - self._sent >= KEEPALIVE_S:
+                self._sent = time.monotonic()
+                yield b": keepalive generating\n\n"
+            try:
+                return self.job.outbox.get(timeout=KEEPALIVE_S)
+            except queue.Empty:
+                continue
+
     def _sse(self, obj, delta, finish, lps=None) -> bytes:
+        self._sent = time.monotonic()       # _next_event's silence clock
         ch = {"index": 0, "finish_reason": finish}
         if self.ctx["chat"]:
             ch["delta"] = delta
