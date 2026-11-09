@@ -458,6 +458,42 @@ def test_our_server_busy_generating_keeps_its_card(monkeypatch):
     assert r["state"] == "stopping" and r["can_unload"] is False
 
 
+def test_a_new_model_on_the_same_port_is_not_the_old_ones_ghost(
+        monkeypatch):
+    """GLM answered on 8080, was unloaded; the 397B loads on 8080 next.
+    While its port is not answering yet, the remembered GLM row is not
+    shown as GLM "stopping": that memory belongs to the process that
+    answered (Noah, 2026-11-09)."""
+    from knurlogic.machine import servers
+    status = {"schema": 2, "artifact": {"name": "GLM", "path": "/m/GLM"},
+              "memory": {"active_bytes": 3 << 30}}
+    up = {"ok": True}
+
+    def get(url, timeout=1.5):
+        if url.endswith("/status.json"):
+            return status if up["ok"] else None
+        return None
+    monkeypatch.setattr(loaded, "get_json", get)
+    monkeypatch.setattr(footprint, "memory_map", lambda *a, **k: {})
+    monkeypatch.setattr(loaded, "_LAST", {})
+    reg = {8080: {"pid": 1, "artifact": "/m/GLM"}}
+    monkeypatch.setattr(servers, "registry", lambda: dict(reg))
+    monkeypatch.setattr(servers, "is_our_server", lambda pid: True)
+    listen = {8080: 1}
+    monkeypatch.setattr(servers, "listening_serves", lambda: dict(listen))
+
+    def row():
+        (r,) = [r for r in loaded.survey()["resident"]
+                if r["where"].endswith(":8080")]
+        return r
+    assert row()["name"] == "GLM"
+    up["ok"] = False                          # GLM gone ...
+    listen.clear()
+    reg[8080] = {"pid": 2, "artifact": "/m/397B"}   # ... the 397B loading
+    r = row()
+    assert r["name"] == "397B" and r["state"] == "loading"
+
+
 def test_a_server_an_unload_left_stuck_is_shown_stuck(monkeypatch):
     """interfaces/spawn.stop marks a server that did not leave and was not
     killed: shown stuck with the machine to restart, not stopping forever."""

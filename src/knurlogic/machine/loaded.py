@@ -192,9 +192,12 @@ def _openai_port(base: str) -> list:
             for r in rows[:12]]
 
 
-#: the last /status.json row each of our ports answered with: a server busy
-#: generating can miss the 1.5 s read while /v1/models still answers, and
-#: the card fell back to an anonymous "mlx ... offered" until it caught up
+#: the last /status.json rows each of our ports answered with, and the pid
+#: of the process that answered: a server busy generating can miss the 1.5 s
+#: read while /v1/models still answers, and the card fell back to an
+#: anonymous "mlx ... offered" until it caught up. Reused for that process
+#: only: a new model loading on the same port came up as the old model's
+#: row, "stopping" (Noah, 2026-11-09: GLM's ghost beside a loading 397B)
 _LAST: dict = {}
 
 
@@ -318,18 +321,21 @@ def survey(ports: dict | None = None, self_url: str = "") -> dict:
         # Ours answers /status.json; anything else gets read as a plain
         # OpenAI port. Asking ours first stops knurlogic listing itself as
         # an anonymous mlx server.
+        pid = (ours.get(port) or {}).get("pid") or listening.get(port)
+        last = _LAST.get(base)
+        last = last[1] if last is not None and last[0] == pid else None
         rows = _knurlogic(base)
         if rows:
-            _LAST[base] = rows
-        elif base in _LAST and port in ours and port not in listening:
+            _LAST[base] = (pid, rows)
+        elif last and port in ours and port not in listening:
             # alive but its port closed: an unload's SIGTERM, on its way out
             # -- not busy (shown READY · busy, a dead model looked live)
             rows = [replace(r, state="stopping", detail="stopping",
-                            can_unload=False) for r in _LAST[base]]
-        elif base in _LAST and (port in ours or port in by_hand):
+                            can_unload=False) for r in last]
+        elif last and (port in ours or port in by_hand):
             # ours, slow to answer while it works: still the same model
             rows = [replace(r, detail=(r.detail + " · " if r.detail else "")
-                            + "busy") for r in _LAST[base]]
+                            + "busy") for r in last]
         else:
             rows = _openai_port(base)
         if port in by_hand:
