@@ -86,7 +86,17 @@ async function tick(){
   }
   const THERMCOL={nominal:'var(--ok)', fair:'var(--warn)',
                   serious:'var(--bad)', critical:'var(--bad)'};
-  function lines(mx, swap){
+  // a machine at or over HOT_C with no temperature limit set gets a nudge
+  // under its thermal row: the limit is the operator's choice, off by
+  // default (engine/runtime/cooling); 80 °C sits under where Apple Silicon
+  // starts throttling, and a long generation on a laptop reaches it
+  const HOT_C=80;
+  function hotNote(now, limit){
+    if(now.temp_c==null || now.temp_c<HOT_C || limit!=null) return '';
+    return `<div class="hotnote">Running hot. Settings → Knurlogic → Temperature
+      can pause generation at a limit you choose.</div>`;
+  }
+  function lines(mx, swap, limit){
     const h=(mx&&mx.history)||[], now=(mx&&mx.now)||{};
     const row=(lab,val,cls,vals,col)=>`<div class="mrow">
       <div class="mhd"><span>${lab}</span><b class="${cls||''}">${val}</b></div>
@@ -103,7 +113,8 @@ async function tick(){
       // a hot die near the top.
       row('thermal', (now.temp_c!=null?Math.round(now.temp_c)+'°C · ':'')+(th||'--'),
           'th', h.some(s=>s.temp_c!=null)?h.map(s=>s.temp_c):null, '#fb923c')
-        .replace('class="th"', `class="th" style="color:${THERMCOL[th]||'var(--faint)'}"`);
+        .replace('class="th"', `class="th" style="color:${THERMCOL[th]||'var(--faint)'}"`)+
+      hotNote(now, limit);
   }
   // TALK (a node beside a conversation): the GPU line and a memory bar
   // laid flat under it, the temperature at the right of the name. HOME
@@ -249,7 +260,7 @@ async function tick(){
       <div class="ucard ufull">
         <div class="mlines">${off?`<div class="noans">${
             n.problem?esc(n.problem):'no answer'}</div>`
-          : (n.metrics?.history||[]).length?lines(n.metrics, swap)
+          : (n.metrics?.history||[]).length?lines(n.metrics, swap, n.temp_limit_c)
           : '<div class="noans">no metrics from this node</div>'}</div>
         ${stack(n, mapped?mm:null, off, swap)}
       </div>

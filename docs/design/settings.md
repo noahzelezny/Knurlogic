@@ -23,7 +23,9 @@ model's to vary and so are not kept per base model:
   -- the page's stall watch (cluster/jobs.Watch) counts only busy ranks,
   and liveness is the kernel's keepalive, so a pause never reads as a
   stall. The time shows in each request's timing as `cooling`. Read
-  every few seconds, so a change applies at once.
+  every few seconds, so a change applies at once. With no limit set, a machine at
+  80 °C or more gets a nudge under its thermal row on the page (each
+  machine's snapshot carries its `temp_limit_c`, interfaces/page/nodes).
 - **per-chip rounding** (`KNURLOGIC_PER_CHIP_ROUNDING`; on, the default,
   lets each chip run its own fastest kernel; off rounds the same on every
   chip) -- a property of the cluster's hardware mix, not of a model; only

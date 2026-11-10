@@ -35,6 +35,22 @@ PEERS: Peers | None = None
 _BOOT_ID = uuid.uuid4().hex
 
 
+def _add_own(snap: dict) -> None:
+    """What only this machine can say about itself, onto its snapshot: what
+    a coordinator page needs to place a rank on it, and its temperature
+    limit (None: off), so every page can suggest one when it runs hot."""
+    try:
+        from knurlogic.cluster import here
+        snap["cluster"] = here.node_info(
+            (snap.get("memory") or {}).get("working_set_bytes") or 0)
+    except (OSError, ValueError, AttributeError, KeyError, TypeError) as e:
+        snap["cluster"] = {"error": f"{type(e).__name__}: {e}"}
+    from knurlogic.engine.runtime import cooling
+    try:
+        snap["temp_limit_c"] = cooling.limit_c()
+    except (OSError, ValueError):
+        snap["temp_limit_c"] = None
+
 def status_fn(_n=0):
     """A status for a box that is serving nothing.
 
@@ -77,13 +93,7 @@ def status_fn(_n=0):
                 machine_fn=dict),
                 "found_by": sorted(p.found_by), "state": p.state,
                 "problem": p.problem, "address": p.key})
-    # what a coordinator page needs of this machine to place a rank on it
-    try:
-        from knurlogic.cluster import here
-        snaps[0]["cluster"] = here.node_info(
-            (snaps[0].get("memory") or {}).get("working_set_bytes") or 0)
-    except (OSError, ValueError, AttributeError, KeyError, TypeError) as e:
-        snaps[0]["cluster"] = {"error": f"{type(e).__name__}: {e}"}
+    _add_own(snaps[0])
     snap = status.aggregate(snaps)
     snap["wired"] = wired.advise(0)
     # liveness rides this GET: which process answered, and the control-plane
@@ -159,12 +169,7 @@ def _build_light(now: float) -> None:
     me = identity.identity()
     own = status.snapshot(node=me["name"], role="local",
                           memory_map=_MM["doc"], memory_fn=process_memory)
-    try:
-        from knurlogic.cluster import here
-        own["cluster"] = here.node_info(
-            (own.get("memory") or {}).get("working_set_bytes") or 0)
-    except (OSError, ValueError, AttributeError, KeyError, TypeError) as e:
-        own["cluster"] = {"error": f"{type(e).__name__}: {e}"}
+    _add_own(own)
     _LIGHT.update(doc=own, at=time.time())
 
 
