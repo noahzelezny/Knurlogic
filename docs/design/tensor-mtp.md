@@ -1,6 +1,9 @@
 # MTP drafting on a tensor split
 
-Status: designed, not built.
+Status: built (0.1.2): the 397B VQ-2.4 drafts at ~37-40 tok/s on two Macs
+over RDMA (CHANGELOG 0.1.2). Below is the design as it was written before
+the build; the code is engine/mtp/batch_loop.py (the B1/B2 exchanges) and
+engine/split/follower.py.
 
 Goal: a tensor-split cluster job drafts with
 the model's MTP head the way a pipeline job does today. The existing MTP

@@ -55,7 +55,7 @@ says so.
 | | pipeline | tensor |
 |---|---|---|
 | shares | sized to each Mac (uneven Macs are fine) | equal; refused when the heads or quantization groups do not divide |
-| MTP drafting | yes (the head is on rank 0) | no |
+| MTP drafting | yes (the head is on rank 0) | yes (the head is on rank 0; since 0.1.2) |
 | Gemma 4 | refused (it shares KV across layers) | |
 
 Measured on an M4 Max 128 GB + M3 Ultra 96 GB, decode tok/s:

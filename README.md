@@ -144,7 +144,7 @@ for the Qwen families (up to 1,048,576 tokens).
 | Qwen 3.8 | `qwen4_exp` | yes | if the model has a head | yes |
 | Gemma 4 | `gemma4`, `gemma4_text` | yes | no | yes |
 | GLM-5 | `glm5_next` | yes | if the model has a head | yes |
-| DeepSeek-V4 | `deepseek_v4` | no | no | no |
+| DeepSeek-V4 | `deepseek_v4` | the Vision-Exp model | if the model has a head (Vision-Exp: DSpark block drafting) | no |
 
 VQ-quantized models (published with their own `model.py`) are supported
 for these families; each runs the `model.py` it ships. The page tags a
