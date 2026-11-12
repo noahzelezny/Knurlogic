@@ -576,7 +576,10 @@ class QSAIndexer(nn.Module):
         scores = mx.where(visible, scores, -mx.inf)
 
         k = min(self.block_topk, n_blocks)
-        top = mx.argpartition(-scores, k - 1, axis=-1)[..., :k]  # (B, S, k)
+        # knurlogic vendored edit 11: indices carry no gradient (a backward
+        # pass through take_along_axis refuses a VJP for its indices)
+        top = mx.stop_gradient(
+            mx.argpartition(-scores, k - 1, axis=-1)[..., :k])  # (B, S, k)
         picked = mx.take_along_axis(visible, top, axis=-1)
 
         # remap block -> tokens; the buffer's trailing partial block belongs to no
@@ -805,7 +808,9 @@ class SparseMoeBlock(nn.Module):
         # softmax over the top-k logits is the renormalized top-k.)
         logits = self.gate(x)
         lf = logits.astype(mx.float32)
-        idx = mx.argpartition(-lf, self.top_k - 1, axis=-1)[..., : self.top_k]
+        # knurlogic vendored edit 11: no gradient through the expert indices
+        idx = mx.stop_gradient(
+            mx.argpartition(-lf, self.top_k - 1, axis=-1)[..., : self.top_k])
         if self.norm_topk_prob:
             w = mx.softmax(mx.take_along_axis(lf, idx, axis=-1), axis=-1, precise=True)
         else:

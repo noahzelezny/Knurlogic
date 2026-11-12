@@ -119,6 +119,23 @@ def test_qwen4_exp_uses_the_checkpoints_own_ngram_multipliers():
 
 # --- config variants: keys left out, layer_types, the router ---------------
 
+def test_qwen4_exp_takes_a_backward_pass():
+    """Vendored edit 11: the router's and the QSA indexer's top-k indices
+    carry no gradient, so training through the trunk works."""
+    from mlx import nn
+    from mlx.utils import tree_flatten
+    _, meta = _golden()
+    model = _model("qwen4_exp", meta)
+    ids = mx.array([meta["prompt"]])
+    loss, grads = nn.value_and_grad(
+        model, lambda m: m(ids).astype(mx.float32).square().mean())(model)
+    flat = tree_flatten(grads)
+    mx.eval(loss, [g for _, g in flat])
+    assert math.isfinite(loss.item())
+    router = [g for k, g in flat if k.endswith("mlp.gate.weight")]
+    assert router and any(float(mx.abs(g).sum()) > 0 for g in router)
+
+
 @pytest.mark.parametrize("name", sorted(G.VARIANTS))
 def test_a_config_variant_computes_the_reference_logits(name):
     """Each variant is a config.json shape the base configs do not take:

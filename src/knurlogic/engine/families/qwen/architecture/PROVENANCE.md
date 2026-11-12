@@ -215,3 +215,12 @@ tokens so a prompt's scan does not keep every token's state alive. Numbers
 on Metal unchanged; the CPU path bit for bit mlx-lm's ops
 (tests/engine/test_gated_delta.py). GLM-5-next's vendored mlx-vlm copy
 routes through the same function with its own Metal kernel.
+
+## Vendored edit 11 (training, 2026-11-12; qwen4_exp.py)
+
+**No gradient through top-k indices.** The QSA indexer's block top-k and
+the MoE router's expert top-k wrap their `argpartition` indices in
+`mx.stop_gradient`. The indices are integers, so the forward pass is
+unchanged; without it any backward pass (VQ Lab's distill training) fails
+with `[gather_axis] Cannot calculate VJP with respect to indices`
+(tests/engine/test_qwen4_exp_grad.py).
