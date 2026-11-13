@@ -246,3 +246,32 @@ def _log_run(tr) -> None:
             f.write("\n".join(lines) + "\n")
     except OSError:
         pass
+
+
+
+#: grouped tests whose group xdist lost (pytest_collection_modifyitems)
+_GROUP_LOST: set = set()
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config, items):
+    """`--dist=loadgroup` runs an xdist_group's tests on one worker, one at
+    a time; the orchestration tests need it (four fake clusters at once
+    starve each other's pages). xdist marks a grouped test by a `@group`
+    suffix on its node id; under pytest 9.2 with xdist 3.8.0 the suffix is
+    lost and the group is silently spread over the workers. Such a test
+    fails in setup, saying so, rather than as timeouts."""
+    if (_os.environ.get("PYTEST_XDIST_WORKER")
+            and config.getoption("loadgroup", default=False)):
+        _GROUP_LOST.update(
+            i.nodeid for i in items
+            if i.get_closest_marker("xdist_group") and "@" not in i.nodeid)
+
+
+def pytest_runtest_setup(item):
+    if item.nodeid in _GROUP_LOST:
+        pytest.fail(
+            "xdist_group is not applied: this pytest/pytest-xdist pair "
+            "loses the group, so --dist=loadgroup would run grouped tests "
+            f"at once (pytest {pytest.__version__}; see pyproject.toml's "
+            "dev pin)", pytrace=False)
