@@ -1,3 +1,4 @@
+import contextlib
 import math
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -484,6 +485,31 @@ _fp8_act_kernel = _make_fp8_act_kernel()
 _swiglu_act_kernel = _make_swiglu_act_kernel()
 _rms_norm_act_kernel = _make_rms_norm_act_kernel()
 
+#: knurlogic edit 31: True inside ops_only(). Every Metal kernel below
+#: steps aside for the plain mlx ops it already falls back to off Metal:
+#: mlx has no VJP for a custom kernel, so a backward pass (training,
+#: distillation) runs here. Process-wide: not for a serving process.
+#: A function compiled outside retraces inside (measured: mlx 0.32.3
+#: reruns a compiled function's Python when the global it reads changed).
+_OPS_ONLY = False
+
+
+@contextlib.contextmanager
+def ops_only():
+    """Run the model on mlx ops alone, so it can be differentiated."""
+    global _OPS_ONLY
+    was, _OPS_ONLY = _OPS_ONLY, True
+    try:
+        yield
+    finally:
+        _OPS_ONLY = was
+
+
+def _on(kernel):
+    """The kernel, or None inside ops_only()."""
+    return None if _OPS_ONLY else kernel
+
+
 #: model.py's block_size: linear() quantizes a GEMM's input in blocks of it
 _ACT_BLOCK = 128
 
@@ -515,7 +541,7 @@ def swiglu_act(gate: mx.array, up: mx.array, limit: float,
     activations' dtype -- then through act_quant (w2 is an FP8 / FP4
     linear)."""
     I = gate.shape[-1]
-    if _swiglu_act_kernel is None or I % _ACT_BLOCK or gate.size == 0:
+    if _on(_swiglu_act_kernel) is None or I % _ACT_BLOCK or gate.size == 0:
         h = gate.astype(mx.float32)
         u = up.astype(mx.float32)
         if limit and limit > 0:
@@ -543,7 +569,7 @@ def _rms_norm_ops(x: mx.array, w: mx.array, eps: float) -> mx.array:
 
 
 def _rms_norm_kernel_takes(x: mx.array, D: int) -> bool:
-    return not (_rms_norm_act_kernel is None or D % _ACT_BLOCK or D > 4096
+    return not (_on(_rms_norm_act_kernel) is None or D % _ACT_BLOCK or D > 4096
                 or x.size == 0)
 
 
@@ -619,7 +645,7 @@ def fp8_act(x: mx.array) -> mx.array:
     N = x.shape[-1]
     if N == 0 or N % _ACT_BLOCK or x.size == 0:
         return x
-    if _fp8_act_kernel is None:
+    if _on(_fp8_act_kernel) is None:
         return fp8_simulate(x, _ACT_BLOCK)
     # a grid of whole simdgroups; the last threadgroup may be partial
     return _fp8_act_kernel(
@@ -642,7 +668,7 @@ def fp8_simulate_nope(
     if N % _FP8_BLOCK or kv.size == 0:
         nope = kv[..., :N] if N % _FP8_BLOCK else fp8_simulate(kv[..., :N])
         return mx.concatenate([nope, pe], axis=-1)
-    if _fp8_nope_kernel is None:
+    if _on(_fp8_nope_kernel) is None:
         return mx.concatenate([fp8_simulate(kv[..., :N]), pe], axis=-1)
     rows = kv.size // D
     groups = rows * (N // _FP8_BLOCK + -(-rd // _FP8_BLOCK))
@@ -662,7 +688,7 @@ def fp4_simulate_rotated(x: mx.array) -> mx.array:
     d = x.shape[-1]
     if d % _FP4_BLOCK or x.size == 0:
         return x
-    if _rotate_fp4_kernel is None or d & (d - 1) or d > 1024:
+    if _on(_rotate_fp4_kernel) is None or d & (d - 1) or d > 1024:
         return fp4_simulate(rotate_activation(x))
     return _rotate_fp4_kernel(
         inputs=[x, mx.array([d ** -0.5], dtype=mx.float32)],
@@ -804,7 +830,7 @@ def f32_linear(x: mx.array, w: mx.array) -> mx.array:
         M *= n
     if w.dtype == mx.float32:
         return x.astype(mx.float32) @ w.T
-    if (_f32_linear_kernel is not None and 0 < M <= _F32_KERNEL_MAX_ROWS
+    if (_on(_f32_linear_kernel) is not None and 0 < M <= _F32_KERNEL_MAX_ROWS
             and K % 8 == 0 and w.dtype in (mx.bfloat16, mx.float16)):
         x2 = x.reshape(M, K)
         parts = [_f32_linear_rows(x2[i:i + _F32_ROWS], w)
@@ -1001,7 +1027,7 @@ def hc_split_sinkhorn(
     ``mixes`` has shape ``[..., (2+hc)*hc]``; returns ``pre [..., hc]``,
     ``post [..., hc]``, ``comb [..., hc, hc]``.
     """
-    if _hc_split_sinkhorn_kernel is None:
+    if _on(_hc_split_sinkhorn_kernel) is None:
         eps_val = eps.item() if isinstance(eps, mx.array) else float(eps)
         return _hc_split_sinkhorn_ops(
             mixes, hc_scale, hc_base, hc_mult, iters, eps_val
@@ -1174,7 +1200,7 @@ def hc_sinkhorn_collapse(mixes, scale, base, x, hc_mult, sinkhorn_iters, eps):
     """
     B, S, hc, D = x.shape
     use_kernel = (
-        _hc_sinkhorn_collapse_kernel is not None
+        _on(_hc_sinkhorn_collapse_kernel) is not None
         and hc == 4
         and hc_mult == 4
         and x.dtype == mx.bfloat16
@@ -2329,7 +2355,7 @@ def _overlap_emit(state_kv: mx.array, state_score: mx.array, ratio: int,
     Falls back to a pure-MLX equivalent if the Metal kernel isn't
     available (float32 throughout too, edit 25; its sum order differs)."""
     out_dtype = out_dtype or state_kv.dtype
-    if _overlap_emit_kernel is None:
+    if _on(_overlap_emit_kernel) is None:
         B, _, coff_d = state_kv.shape
         d = coff_d // 2
         first = state_kv[:, :ratio, :d]
@@ -2995,7 +3021,7 @@ def q_head_norm(q: mx.array, eps: float) -> mx.array:
     mx.fast.rms_norm did it all in float32 and rounded once. In float32
     the two are the same arithmetic."""
     D = q.shape[-1]
-    if _q_head_norm_kernel is not None and D % 32 == 0 and q.size:
+    if _on(_q_head_norm_kernel) is not None and D % 32 == 0 and q.size:
         return _q_head_norm_kernel(
             inputs=[q, _scalar(eps)], template=[("T", q.dtype), ("D", D)],
             grid=(q.size // D * 32, 1, 1), threadgroup=(32, 1, 1),
@@ -3595,7 +3621,7 @@ class MoEGate(nn.Module):
         if image_mask is not None:
             return self._route_vl(x, input_ids, image_mask)
         if (
-            _moe_gate_kernel is not None
+            _on(_moe_gate_kernel) is not None
             and not self.hash
             and self.score_func == "sqrtsoftplus"
             and self.norm_topk_prob
@@ -3635,7 +3661,9 @@ class MoEGate(nn.Module):
             )
         else:
             ids = input_ids.reshape(-1)
-            inds = self.tid2eid[ids]
+            # knurlogic edit 31: a hash layer's experts (a table lookup) carry
+            # no gradient, as the score layers' top-k already does not
+            inds = mx.stop_gradient(self.tid2eid[ids])
             inds = inds.reshape(*x.shape[:-1], self.top_k)
 
         weights = mx.take_along_axis(orig, inds, axis=-1)
@@ -3664,7 +3692,8 @@ class MoEGate(nn.Module):
 
         if self.hash:
             ids = mx.where(image_mask, 0, input_ids).reshape(-1)
-            txt = self.tid2eid[ids].reshape(*x.shape[:-1], self.top_k)
+            txt = mx.stop_gradient(self.tid2eid[ids]).reshape(
+                *x.shape[:-1], self.top_k)
             inds = mx.where(m, topk(scores + self.bias_vl), txt)
         else:
             inds = topk(scores + mx.where(m, self.bias_vl,

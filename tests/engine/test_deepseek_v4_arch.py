@@ -7,6 +7,7 @@ two rows as it runs them one at a time. The resolver half needs no mlx.
 (The chat template is tests/test_deepseek_v4.py.)"""
 import copy
 import hashlib
+import math
 import os
 import re
 import sys
@@ -517,3 +518,28 @@ def test_no_module_makes_a_lazy_array_at_import():
                         isinstance(fn.value, ast.Name) and fn.value.id == "mx":
                     found.append(f"{f.relative_to(src)}:{node.lineno}")
     assert not found, found
+
+
+def test_ops_only_takes_a_backward_pass():
+    """Edit 31: mlx has no VJP for a Metal kernel, so inside ops_only()
+    every kernel steps aside for its ops fallback, and no top-k index
+    carries a gradient -- the router trains. A function compiled before
+    is not replayed with its kernels. Outside, the kernels again."""
+    from mlx.utils import tree_flatten
+    model = _load()
+    mod = sys.modules[type(model).__module__]
+    ids = mx.array([list(range(1, 19))])
+    mx.eval(model(ids))     # compiled functions traced on the kernels first
+    model.freeze()
+    for name, m in model.named_modules():
+        if name.endswith(("norm", "ffn.gate")):
+            m.unfreeze()
+    with mod.ops_only():
+        loss, grads = nn.value_and_grad(
+            model, lambda m: m(ids).astype(mx.float32).square().mean())(model)
+        flat = tree_flatten(grads)
+        mx.eval(loss, [g for _, g in flat])
+    assert not mod._OPS_ONLY
+    assert math.isfinite(loss.item())
+    router = [g for k, g in flat if k.endswith("ffn.gate.weight")]
+    assert router and all(float(mx.abs(g).sum()) > 0 for g in router)

@@ -12,7 +12,7 @@ artifacts were validated against -- not merely that it imports.
 - mlx-lm base: 0.31.9 (the fork); runs here on the pinned 0.32.0 (0.31.3
   until 2026-10-02).
 - fork file sha256: `78bf144caae1e1067f2910d070e3a71fe6f2d11704691cb2a272c9aebf0a13ef`
-- vendored sha256: `fb791c1f73962c7909b3178694448ed73ac3fe314e1270c6bce4256243cf6d98`
+- vendored sha256: `f0b9c495815bce1d6626e5d6d6dcd372ae2fa8a09fd41dbd65766f1a2d4b7762`
   (the fork's file plus the edits below; every one is marked
   `knurlogic edit` in the source)
 - the env also holds `deepseek_v4.py.bak` (byte-identical to the file
@@ -572,3 +572,16 @@ DSpark drafting tests' one-row prompt changed (test_deepseek_v4_dspark.py
 6-wide verify's summation order at an FP8 boundary parts it from the
 plain steps on the golden's prompt now (exact with the rounding stubbed
 out, as test_pipeline.py records for tensor splits).
+
+### Edit 31, training (2026-11-13)
+
+`ops_only()`, a context manager: inside it every Metal kernel's guard
+reads None (`_on`), so the model runs on the plain mlx ops each kernel
+already falls back to off Metal. mlx has no VJP for a custom kernel, so
+a backward pass (VQ Lab's distillation) needs it; outside, nothing
+changes. A hash layer's experts, a `tid2eid` lookup, are wrapped in
+`mx.stop_gradient` (both routing paths): as gather_qmm's indices they
+otherwise stopped the backward pass ("cannot compute the gradient wrt the
+indices"). The score layers' top-k already was. Held by
+test_deepseek_v4_arch.py `test_ops_only_takes_a_backward_pass`, after a
+forward on the kernels.
