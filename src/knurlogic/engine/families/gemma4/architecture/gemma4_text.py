@@ -170,9 +170,11 @@ class Router(nn.Module):
 
         expert_scores = self.proj(x)
 
-        top_k_indices = mx.argpartition(
+        # knurlogic edit 6: no gradient through the expert indices
+        # (a backward pass refuses a VJP for take_along_axis's indices)
+        top_k_indices = mx.stop_gradient(mx.argpartition(
             expert_scores, kth=-self.config.top_k_experts, axis=-1
-        )
+        ))
         top_k_indices = top_k_indices[..., -self.config.top_k_experts :]
 
         top_k_weights = mx.take_along_axis(expert_scores, top_k_indices, axis=-1)

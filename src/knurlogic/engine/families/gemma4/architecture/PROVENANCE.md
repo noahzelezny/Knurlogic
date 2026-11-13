@@ -147,9 +147,17 @@ and the MLP activation (`ops/*`). All held by
   the spread of HF's eager bf16 logits (and the same weights in float32
   to 2e-4).
 
+### Edit 6, training (2026-11-13)
+
+- **knurlogic edit 6 (router indices):** the router's `argpartition`
+  indices are wrapped in `mx.stop_gradient`. They are integers, so the
+  forward pass is unchanged; without it a backward pass through the MoE
+  fails in `take_along_axis` ("Cannot calculate VJP with respect to
+  indices"). Held by `test_the_moe_takes_a_backward_pass`.
+
 ## gemma4_text.py, gemma4.py: current pins
 
-pins.json holds the sha256 of each file as edited (edits 1-5 above, edit
+pins.json holds the sha256 of each file as edited (edits 1-6 above, edit
 3 below); `text_path_of` keeps the untouched mlx-lm file's digest.
 
 ## gemma4.py

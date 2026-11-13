@@ -12,7 +12,8 @@ use_bidirectional_attention "all". Each runs an 11-token prefill past the
 window, then 5 decode steps through the model's own make_cache -- the
 rotating sliding cache wraps. dense and moe also run in bfloat16 (other
 weights, `<cfg>_bf16`) against HF run in bfloat16, and the bf16 rounding
-points of the norm and the MLP activation are held op by op."""
+points of the norm and the MLP activation are held op by op. The moe
+config also takes a backward pass (edit 6)."""
 import json
 import sys
 from pathlib import Path
@@ -260,3 +261,19 @@ def test_an_e_model_stays_causal_over_an_image():
                 mm_mask=block)[0]
     np.testing.assert_allclose(np.array(got), GOLD["dense/prefill"],
                                atol=ATOL, rtol=0)
+
+
+def test_the_moe_takes_a_backward_pass():
+    """Edit 6: the router's top-k indices carry no gradient, so training
+    through the MoE works."""
+    from mlx import nn
+    from mlx.utils import tree_flatten
+    model = _model("moe")
+    ids = mx.array(GOLD["prompt"])[None]
+    loss, grads = nn.value_and_grad(
+        model, lambda m: m(ids).astype(mx.float32).square().mean())(model)
+    flat = tree_flatten(grads)
+    mx.eval(loss, [g for _, g in flat])
+    assert np.isfinite(loss.item())
+    router = [g for k, g in flat if k.endswith("router.proj.weight")]
+    assert router and any(float(mx.abs(g).sum()) > 0 for g in router)

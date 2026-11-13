@@ -7,7 +7,7 @@
     "validated_live": "2026-10-03 on the code before edits 2-7 (text, tool call, one and two images); re-validated in the 0.1.3 live pass after them"
   },
   "gemma4_text": {
-    "sha256": "e2316bb62a860e0b67dc86c66462d2d5c5c6af872a223aa134f2ebe8b02e8b4d",
+    "sha256": "5dbc24c5190450337a8c1bd18918dd9e518ce202442aa11c5cf57b763faa7820",
     "text_path_held_by": "tests/engine/test_gemma4_text_parity.py: HF transformers 5.16.1 modeling_gemma4.py / configuration_gemma4.py on tiny random dense (PLE, KV sharing, double-wide MLP, sliding/full), MoE (K=V), defaults-only and use_bidirectional_attention 'all' configs, float32, prefill past the window + 5 cached decode steps, max abs logit diff ~1e-5; bf16 within twice HF's own eager/sdpa spread; config resolution of both released artifacts identical to HF's. Edits 1-5 (PROVENANCE.md): image-block mask placement, HF's config defaults, 'all', gelu rounding. Real-rung re-validation pending",
     "text_path_of": "f3f8c047c2ac31306267e8de61bb06d2952f2bf3fd4adbbb8ce25b952ccac01f",
     "validated_on_artifact": "TheDrainFlorist--gemma-4-e4b-it-VQ-PLE",
