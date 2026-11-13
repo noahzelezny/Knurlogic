@@ -310,8 +310,9 @@ def test_preprocess_resizes_like_the_reference_processor(i, tmp_path):
     28 and holds an image to min..max_image_tokens (read here from a
     processor_config.json, as `build` does): a padded 500x300, a 20x30
     under the minimum, and two over a 64-token maximum. Grid, token count
-    and pixels match the PIL processor to float rounding and the default
-    torchvision one to within its antialiased-bicubic rounding."""
+    and pixels match the PIL processor to one 8-bit level (Pillow's own
+    rounding moves between versions) and the default torchvision one to
+    within its antialiased-bicubic rounding."""
     import json
 
     import numpy as np
@@ -332,7 +333,14 @@ def test_preprocess_resizes_like_the_reference_processor(i, tmp_path):
     grid = tuple(int(v) for v in g[f"size_{i}_grid"])
     assert tuple(px["grid_thw"]) == grid
     assert ref.n_tokens == grid[1] * grid[2] // 4 <= max_tok
-    assert np.abs(px["pixel_values"] - g[f"size_{i}_pil"]).max() < 1e-4
+    # Pillow 13's bicubic rounds about 0.6% of a downscale's 8-bit values one
+    # level off Pillow 12's, which made the golden (the maker's processor
+    # resizes with Pillow too, so it moves with ours): at most one level,
+    # after normalization, on under 1% of the values
+    diff = np.abs(px["pixel_values"] - g[f"size_{i}_pil"])
+    one_level = 1 / 255 / min(fam.image_std)
+    assert diff.max() < one_level + 1e-4
+    assert (diff > 1e-4).mean() < 0.01
     assert np.abs(px["pixel_values"] - g[f"size_{i}_tv"]).max() < 0.1
 
 
