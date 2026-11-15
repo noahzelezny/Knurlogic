@@ -48,6 +48,32 @@ def break_ids(tokenizer) -> tuple[frozenset, frozenset, frozenset]:
         return sets
 
 
+class ThinkSpan:
+    """Whether a row is inside its think block, from the tokens it has
+    emitted: the processors that act only while it thinks (AutoStop,
+    runtime/thinking_loop) read it."""
+
+    def __init__(self, tokenizer, reasoning: bool):
+        self.start = tuple(getattr(tokenizer, "think_start_tokens", ()) or ())
+        self.end = tuple(getattr(tokenizer, "think_end_tokens", ()) or ())
+        self.inside = reasoning
+        #: every token the row has emitted, as the processor saw them
+        self.tokens: list[int] = []
+
+    def track(self, hist: mx.array) -> list[int]:
+        """Take the tokens `hist` holds past those seen; returns them."""
+        new = hist[len(self.tokens):].tolist() \
+            if int(hist.size) > len(self.tokens) else []
+        for t in new:
+            self.tokens.append(t)
+            if self.end and tuple(self.tokens[-len(self.end):]) == self.end:
+                self.inside = False
+            elif self.start and \
+                    tuple(self.tokens[-len(self.start):]) == self.start:
+                self.inside = True
+        return new
+
+
 class AutoStop:
     """One request's stop. `threshold` None: never stop (onboarding)."""
 
@@ -55,16 +81,13 @@ class AutoStop:
                  threshold: float | None, report: dict | None = None,
                  keep_states: bool = False):
         self.breaks, self.nl_end, self.nl_start = break_ids(tokenizer)
-        self.start = tuple(getattr(tokenizer, "think_start_tokens", ()) or ())
-        self.end = tuple(getattr(tokenizer, "think_end_tokens", ()) or ())
-        self.inside = reasoning
+        self.span = ThinkSpan(tokenizer, reasoning)
+        self.end = self.span.end
         self.threshold = threshold
         self.report = report if report is not None else {}
         self.keep_states = keep_states
         #: (history length at the break, states [L, D]) -- onboarding's
         self.states: list[tuple[int, np.ndarray]] = []
-        #: every token the row has emitted, as the processor saw them
-        self.tokens: list[int] = []
         #: history length -> (score, state) read by the loop, lazy
         self._reads: dict[int, tuple] = {}
         self._checked = -1
@@ -79,28 +102,27 @@ class AutoStop:
         self._reads = {k: v for k, v in self._reads.items() if k >= at - 1}
         self._reads[at] = (score, state)
 
+    @property
+    def tokens(self) -> list[int]:
+        return self.span.tokens
+
+    @property
+    def inside(self) -> bool:
+        return self.span.inside
+
     def __call__(self, hist: mx.array, logits: mx.array) -> mx.array:
         n = int(hist.size)
-        if n > len(self.tokens):
-            self._track(hist[len(self.tokens):].tolist())
+        self.span.track(hist)
         if self._forced_from is not None:
             k = n - self._forced_from
-            return _only(logits, self.end[k]) if k < len(self.end) else logits
-        if self.inside and n in self._reads and n != self._checked \
+            return only(logits, self.end[k]) if k < len(self.end) else logits
+        if self.span.inside and n in self._reads and n != self._checked \
                 and self._at_break():
             self._checked = n
             self._read(n)
             if self._forced_from is not None:
-                return _only(logits, self.end[0])
+                return only(logits, self.end[0])
         return logits
-
-    def _track(self, new: list[int]) -> None:
-        for t in new:
-            self.tokens.append(t)
-            if self.end and tuple(self.tokens[-len(self.end):]) == self.end:
-                self.inside = False
-            elif self.start and tuple(self.tokens[-len(self.start):]) == self.start:
-                self.inside = True
 
     def _at_break(self) -> bool:
         last = self.tokens[-1]
@@ -124,7 +146,7 @@ class AutoStop:
                      stopped_at_token=n)
 
 
-def _only(logits: mx.array, token: int) -> mx.array:
+def only(logits: mx.array, token: int) -> mx.array:
     """`logits` with every token but `token` impossible."""
     keep = mx.arange(logits.shape[-1]) == token
     return mx.where(keep, logits, mx.array(-float("inf"), logits.dtype))

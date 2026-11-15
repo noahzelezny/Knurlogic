@@ -45,7 +45,8 @@ class Admission:
     report: Any = None
     #: on a tensor ring, what the other ranks need to rebuild what is not
     #: data here (processors, the state machine): {"penalties": the
-    #: make_logits_processors kwargs, "initial": the machine's start state}
+    #: make_logits_processors kwargs, "initial": the machine's start state,
+    #: "loop": reasoning_loop's config or None (runtime/thinking_loop)}
     wire: dict | None = None
     #: the prefill chunk the scheduler fitted this admission at (0 = the
     #: engine's own); on a ring it rides the admit op, as ranks prefilling

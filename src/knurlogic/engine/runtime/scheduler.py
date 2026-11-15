@@ -157,6 +157,9 @@ class Job:
     #: writes what it did into, "keep_states": onboarding's}; the
     #: scheduler puts the AutoStop it made under "stop"
     auto: dict | None = None
+    #: reasoning_loop's breaker (runtime/thinking_loop): {"nudge",
+    #: "halt_after", "report": the dict it writes what it did into}
+    loop: dict | None = None
 
     def cancel(self) -> None:
         """From the HTTP thread: the client went away; free the row."""
@@ -997,12 +1000,18 @@ class Scheduler(MemoryGuard, PromptCacheCommands):
                 procs = make_logits_processors(**job.penalties)
             if job.auto is not None:
                 procs.append(self._auto_stop(job, tok, initial))
+            loop = None
+            if job.loop is not None:
+                from .thinking_loop import processor
+                loop = {k: job.loop[k] for k in ("nudge", "halt_after")}
+                procs.append(processor(tok, initial, loop,
+                                       job.loop.get("report")))
             sampling, wire = job.sampling, None
             if self.tensor is not None:
                 from knurlogic.engine.split.ring import assign_seed
                 sampling = assign_seed(sampling)
                 wire = {"penalties": dict(job.penalties or {}),
-                        "initial": initial}
+                        "initial": initial, "loop": loop}
             assert job.max_tokens is not None   # set from the window above
             uid = ex.insert(Admission(
                 segments=segs, max_tokens=job.max_tokens, cache=cache,

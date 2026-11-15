@@ -10,4 +10,5 @@ mlx. Serving one model across ranks is engine/split/.
   control_tokens.py  the control-token state machine (reasoning, tool, stop)
   timing.py          what one request took, and where the time went
   cooling.py         pause between steps while this machine runs hot
+  thinking_loop.py   a verbatim loop in the thinking -> a nudge, then its end
   tool_calls.py      tool-call arguments the tokenizer's parser dropped"""

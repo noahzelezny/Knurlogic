@@ -102,7 +102,7 @@ class Ring:
             0, int(mx.get_active_memory()) - self.local_then)
 
     def stop(self) -> None:
-        ops = self.journal.take() + [{"op": "stop"}]
+        ops = [*self.journal.take(), {"op": "stop"}]
         self.link.exchange(0, P.encode({"ops": ops}))
         self._shipped(ops)
         self.stopped = True
@@ -118,7 +118,7 @@ class Ring:
         # them and report their memory, then park them again.
         if self.link.parked and not self.journal.ops:
             return
-        ops = self.journal.take() + [{"op": "park"}]
+        ops = [*self.journal.take(), {"op": "park"}]
         self.link.exchange(0, P.encode({"ops": ops}))
         self._shipped(ops)
         self.link.parked = True
@@ -167,12 +167,14 @@ class TensorExecutor(LocalExecutor):
         for s in a.segments:
             segs.append(ids[at:at + len(s)])
             at += len(s)
+        loop = a.wire.get("loop")
         self.ring.journal.add(
             "admit", uid=int(uid), prompt=ids, segs=segs,
             hit=len(a.prefix), max_tokens=int(a.max_tokens),
             sampling=dict(a.sampling), penalties=dict(a.wire["penalties"]),
             initial=a.wire["initial"], images=images, refs=refs,
-            chunk=int(a.chunk or self.gen.prefill_step_size))
+            chunk=int(a.chunk or self.gen.prefill_step_size),
+            **({"loop": loop} if loop else {}))
         return uid
 
     def refit(self, uid: int, chunk: int) -> None:
@@ -205,7 +207,7 @@ class TensorExecutor(LocalExecutor):
 
     def close(self) -> None:
         try:
-            ops = self.ring.journal.take() + [{"op": "reset"}]
+            ops = [*self.ring.journal.take(), {"op": "reset"}]
             self.ring.link.exchange(0, P.encode({"ops": ops}))
             self.ring._shipped(ops)
         finally:

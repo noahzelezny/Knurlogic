@@ -10,7 +10,8 @@ Design and measurements: docs/design/auto-effort.md.
   store.py     a probe file: weights, normalisation, layer, threshold; where
                it lives (one per base model) and the model's auto state
   tap.py       read one layer's output during decoding; score a batch
-  stop.py      the logits processor that closes the think block
+  stop.py      the logits processor that closes the think block, and the
+               think-block tracking it shares (ThinkSpan)
   fit.py       train a probe from states and labels; pick the threshold
   problems.py  the onboarding set: problems whose answers are computed
   binding.py   bind the probe, or onboarding's tap, to the loaded model

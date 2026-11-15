@@ -57,7 +57,7 @@ class Tok:
     def convert_ids_to_tokens(self, t):
         return f"<{t}>"
 
-    def encode(self, s):
+    def encode(self, s, add_special_tokens=True):
         return [int(x) for x in s.split()]
 
     def apply_chat_template(self, messages, add_generation_prompt=True,
@@ -134,6 +134,19 @@ def test_requests_run_concurrently_and_report_usage(sched):
         assert usage["total_tokens"] == len(p) + usage["completion_tokens"]
 
 
+
+def test_a_thinking_loop_breaker_rides_the_row(sched):
+    """reasoning_loop builds the row's LoopNudge (runtime/thinking_loop),
+    which writes its report; this template never thinks, so it acts on
+    nothing and the text is what the row writes without it."""
+    plain, _ = _collect(sched.submit(_job(sched.prompts[0], max_tokens=12)))
+    report: dict = {}
+    job = _job(sched.prompts[0], max_tokens=12,
+               loop={"nudge": "7", "halt_after": 1, "report": report})
+    text, _ = _collect(sched.submit(job))
+    assert text == plain
+    assert report == {"nudges": 0, "halted": False, "loops": []}
+
 def test_a_seed_under_concurrent_load_equals_it_alone(sched):
     s = {"temp": 1.0, "seed": 11}
     alone, _ = _collect(sched.submit(_job(sched.prompts[0], max_tokens=16,
@@ -181,7 +194,7 @@ def test_a_shared_prefix_is_reused_from_the_prompt_cache(sched):
     p = sched.prompts[2]
     first = sched.submit(_job(p, max_tokens=4))
     _collect(first)
-    second = sched.submit(_job(p + [5, 6, 7], max_tokens=4))
+    second = sched.submit(_job([*p, 5, 6, 7], max_tokens=4))
     _, usage = _collect(second)
     # the checkpoint at the prompt less its last token (fed as its own
     # segment) is the nearest entry

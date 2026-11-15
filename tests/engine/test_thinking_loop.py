@@ -1,0 +1,113 @@
+"""engine/runtime/thinking_loop: a block of lines repeated three times back
+to back inside the thinking forces the nudge; after halt_after nudges, the
+think end. Nothing outside the thinking, and nothing short, trips it."""
+import mlx.core as mx
+import numpy as np
+import pytest
+
+from knurlogic.engine.runtime import thinking_loop as L
+
+LINE = "I should check the value of x once more before going on.\n"
+# id -> text: 0 "<think>", 1 "</think>", 2 LINE, 3 "ok\n", 4/5 the nudge
+TEXT = ["<think>", "</think>", LINE, "ok\n", "Wait,", " anew.\n"]
+V = len(TEXT)
+
+
+class Tok:
+    think_start_tokens = (0,)
+    think_end_tokens = (1,)
+
+    def decode(self, ids):
+        return "".join(TEXT[i] for i in ids)
+
+    def encode(self, text, add_special_tokens=True):
+        return [4, 5]
+
+
+def _forced(st, hist):
+    row = np.array(st(mx.array(hist), mx.zeros((1, V))))[0]
+    return int(np.argmax(row)) if np.isinf(row).sum() == V - 1 else None
+
+
+def _run(st, hist, steps):
+    """Decode `steps` tokens: a forced token is taken, else LINE again."""
+    hist = list(hist)
+    for _ in range(steps):
+        f = _forced(st, hist)
+        hist.append(2 if f is None else f)
+    return hist
+
+
+def _nudge(halt_after=2, reasoning=True, report=None):
+    return L.LoopNudge(Tok(), reasoning=reasoning, nudge="Wait, anew.",
+                       halt_after=halt_after, report=report)
+
+
+def test_trailing_repeat_finds_the_smallest_period():
+    a, b = "a line long enough to count as a block", "another one, also long"
+    hit = L.trailing_repeat(["intro", a, b, a, b, a, b])
+    assert hit == L.LoopHit(f"{a}\n{b}", 3, 2)
+
+
+def test_short_or_too_few_repeats_do_not_trip():
+    assert L.trailing_repeat(["ok"] * 20) is None
+    assert L.trailing_repeat([LINE.strip()] * 2) is None
+
+
+def test_the_monitor_trips_once_then_latches_until_reset():
+    m = L.LoopMonitor()
+    assert m.feed(LINE * 2) is None
+    hit = m.feed(LINE)
+    assert hit is not None and hit.repeats == 3
+    assert m.feed("anything\n") is hit
+    m.reset()
+    assert m.hit is None and m.feed(LINE) is None
+
+
+def test_a_loop_is_nudged_and_the_nudge_streams_as_thinking():
+    rep = {}
+    st = _nudge(report=rep)
+    hist = _run(st, [], 5)
+    # the prompt opened the thinking; three copies of LINE, then the
+    # nudge's two tokens forced in order
+    assert hist == [2, 2, 2, 4, 5]
+    assert rep["nudges"] == 1 and not rep["halted"]
+    assert rep["loops"] == [{"at_token": 3, "repeats": 3, "period_lines": 1}]
+
+
+def test_after_halt_after_nudges_the_next_loop_ends_the_thinking():
+    rep = {}
+    st = _nudge(halt_after=1, report=rep)
+    hist = _run(st, [], 9)
+    assert hist[-1] == 1 and rep["halted"] and rep["nudges"] == 1
+    # past the end, nothing is forced
+    assert _forced(st, [*hist, 3]) is None
+
+
+def test_halt_after_zero_ends_at_the_first_loop():
+    rep = {}
+    assert _run(_nudge(halt_after=0, report=rep), [], 4)[-1] == 1
+    assert rep["halted"] and rep["nudges"] == 0
+
+
+def test_repeats_in_the_answer_are_left_alone():
+    st = _nudge(reasoning=False)
+    assert _run(st, [], 6) == [2] * 6
+
+
+@pytest.mark.parametrize("value, want", [
+    (None, None), (False, None),
+    (True, {"nudge": L.NUDGE, "halt_after": L.HALT_AFTER}),
+    ({"nudge": "Hm.", "halt_after": 0}, {"nudge": "Hm.", "halt_after": 0}),
+])
+def test_config_reads_true_or_an_object(value, want):
+    assert L.config(value) == want
+
+
+@pytest.mark.parametrize("value", [
+    "yes", {"nudge": ""}, {"halt_after": -1}, {"halt_after": True},
+    {"threshold": 3},
+])
+def test_config_refuses_what_it_cannot_read(value):
+    with pytest.raises(ValueError, match="reasoning_loop"):
+        L.config(value)

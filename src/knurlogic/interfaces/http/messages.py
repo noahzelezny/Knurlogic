@@ -186,6 +186,10 @@ def to_openai(req: dict) -> dict:
         body["stream_options"] = {"include_usage": True}
     if req.get("reasoning_effort"):
         body["reasoning_effort"] = req["reasoning_effort"]
+    # the thinking-loop breaker (engine/runtime/thinking_loop), as on the
+    # OpenAI endpoint
+    if req.get("reasoning_loop") is not None:
+        body["reasoning_loop"] = req["reasoning_loop"]
     # performed by the server (context_management/compaction), whichever
     # API asked
     if req.get("context_management") is not None:

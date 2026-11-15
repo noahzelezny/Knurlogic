@@ -238,7 +238,23 @@ def build_job(body: dict, *, chat: bool, translate: Callable | None = None,
         # the probe stops this request's thinking (engine/probe/stop);
         # what it did lands in usage.knurlogic.thinking.auto
         job.auto = {"report": auto}
+    loop = _reasoning_loop(body)
+    if loop is not None:
+        # what it did lands in usage.knurlogic.thinking.loop
+        report: dict = {}
+        ctx["thinking"] = {**(ctx["thinking"] or {}), "loop": report}
+        job.loop = {**loop, "report": report}
     return job, ctx
+
+
+def _reasoning_loop(body: dict) -> dict | None:
+    """The request's `reasoning_loop` (engine/runtime/thinking_loop), or
+    None; a 400 names what is wrong with it."""
+    from knurlogic.engine.runtime import thinking_loop
+    try:
+        return thinking_loop.config(body.get("reasoning_loop"))
+    except ValueError as e:
+        raise ApiError(400, str(e), param="reasoning_loop") from e
 
 
 def status_of(err: BaseException) -> ApiError:

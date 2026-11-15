@@ -137,8 +137,18 @@ There is no token budget.
 
 On `/v1/messages`: `thinking: {"type": "disabled"}` asks for none;
 `{"type": "enabled"}` keeps the model's default and returns thinking
-blocks. `budget_tokens` is ignored. A `reasoning_effort` field is passed
-on.
+blocks. `budget_tokens` is ignored. `reasoning_effort` and `reasoning_loop`
+fields are passed on.
+
+### Thinking loops
+
+`reasoning_loop: true` (or `{"nudge": "...", "halt_after": 2}`) watches the
+thinking for a block of lines repeated verbatim three times back to back.
+On a loop the server writes the nudge into the thinking, where it streams
+as reasoning and stays in what the client keeps; after `halt_after` nudges
+the next loop ends the thinking instead. Off unless asked. What it did is
+in `usage.knurlogic.thinking.loop`: `nudges`, `halted`, and each loop's
+`at_token`, `repeats` and `period_lines`.
 
 ## Tools
 

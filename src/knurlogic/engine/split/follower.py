@@ -140,7 +140,7 @@ def follow(model, tokenizer, model_key, link: Link, *, prompt_cache_size: int,
     watch = marker.CURRENT["watch"] = marker.StepWatch().start()
     cache = PromptCache(prompt_cache_size)
     from knurlogic.engine.prompt_cache import disk as prompt_disk
-    disk_key, restored, store = (list(disk) + [None])[:3] \
+    disk_key, restored, store = [*disk, None][:3] \
         if disk is not None else (None, [], None)
     if restored:
         prompt_disk.adopt(cache.owners, cache.pinned, prompt_disk.insert(
@@ -296,6 +296,9 @@ def _admit(op: dict, cache, model_key, tokenizer, vision, executor) -> int:
     if op["penalties"]:
         from mlx_lm.sample_utils import make_logits_processors
         procs = make_logits_processors(**op["penalties"])
+    if op.get("loop"):
+        from knurlogic.engine.runtime.thinking_loop import processor
+        procs.append(processor(tokenizer, op["initial"], op["loop"]))
     sm, _ = control_machine(tokenizer, op["initial"])
     uid = executor().insert(Admission(
         segments=op["segs"], max_tokens=op["max_tokens"],

@@ -307,6 +307,28 @@ def test_the_wire_refuses_a_bad_level_with_400_and_honours_exclude():
     assert ctx["exclude"] is True
 
 
+
+def test_reasoning_loop_reaches_the_job_and_reports_in_usage():
+    from knurlogic.engine.runtime import thinking_loop as L
+    from knurlogic.interfaces.http import messages as M
+    from knurlogic.interfaces.http import openai as O
+    _serve(_Qwen38Tok())
+    msgs = [{"role": "user", "content": "hi"}]
+    job, ctx = O.build_job({"messages": msgs, "reasoning_loop": True},
+                           chat=True, translate=T.translate)
+    assert job.loop == {"nudge": L.NUDGE, "halt_after": L.HALT_AFTER,
+                        "report": ctx["thinking"]["loop"]}
+    assert "applied" in ctx["thinking"]          # beside the effort's report
+    job, _ = O.build_job({"messages": msgs}, chat=True, translate=T.translate)
+    assert job.loop is None
+    with pytest.raises(O.ApiError) as e:
+        O.build_job({"messages": msgs, "reasoning_loop": {"halt_after": -1}},
+                    chat=True, translate=T.translate)
+    assert e.value.status == 400 and e.value.param == "reasoning_loop"
+    body = M.to_openai({"messages": msgs, "max_tokens": 8,
+                        "reasoning_loop": {"halt_after": 1}})
+    assert body["reasoning_loop"] == {"halt_after": 1}
+
 # --- the probe on the REAL templates, through mlx-lm's own wrapper -----------------
 
 def _wrapper(rung):

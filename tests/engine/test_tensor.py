@@ -32,6 +32,14 @@ def test_plan_round_trips():
     assert P.encode(P.decode(data)) == data          # canonical bytes
 
 
+
+def test_an_admit_may_carry_its_thinking_loop():
+    """reasoning_loop's config rides the admit, so every rank builds the
+    same breaker (runtime/thinking_loop); a row without one sends none."""
+    loop = {"nudge": "Wait.", "halt_after": 2}
+    plan = {"ops": [_admit(loop=loop)], "tokens": []}
+    assert P.decode(P.encode(plan)) == plan
+
 def test_plan_carries_a_live_knob():
     plan = {"ops": [{"op": "set", "name": "VQ_DECODE_CHUNK", "value": "256"},
                     {"op": "park"}]}
@@ -85,7 +93,7 @@ def test_an_image_key_travels_and_comes_back_as_rank_0s_key():
     from knurlogic.engine.vision import key as K
     a = [("img", "aa", "p1", k) for k in range(3)]
     b = [("img", "bb", "p1", k) for k in range(2)]
-    key = [1, 2] + a + [3] + b + a + [4]
+    key = [1, 2, *a, 3, *b, *a, 4]
     grids = {"aa": (1, 2, 6), "bb": (1, 2, 4)}
     ids, images, refs = P.key_to_wire(
         key, lambda sha, ph: ({"aa": 3, "bb": 2}[sha], grids[sha]))
@@ -413,7 +421,7 @@ def test_a_two_rank_split_computes_the_whole_models_logits(tmp_path, family,
     out = tmp_path / "logits.json"
     env = dict(os.environ, MLX_HOSTFILE=str(hosts), KNURLOGIC_KV_BITS=kv_bits,
                PYTHONPATH=os.pathsep.join(
-                   [str(here.parents[1] / "src"), str(here)] + sys.path))
+                   [str(here.parents[1] / "src"), str(here), *sys.path]))
     procs = [subprocess.Popen(
         [sys.executable, str(here / "tensor_ring_worker.py"), str(out),
          family],
@@ -556,7 +564,7 @@ def test_a_rank_dialing_before_rank_0_listens_keeps_trying(caplog):
     socks[0].sendall(b"w")
     assert got["c"].recv(1) == b"w"
     assert "bell: rank 1 connected from 127.0.0.1" in caplog.text
-    for c in socks + [got["c"]]:
+    for c in [*socks, got["c"]]:
         c.close()
 
 

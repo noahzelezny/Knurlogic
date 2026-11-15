@@ -69,7 +69,8 @@ _FIELDS = {
 #: made the entry, engine/prompt_cache/ring.JournalPromptCache), a session's
 #: save. Missing from the check, a split model failed its first request
 #: that named a session ("insert takes [...], got [... 'owner' ...]").
-_OPTIONAL = {"insert": ("owner",), "save_cache": ("session",)}
+_OPTIONAL = {"insert": ("owner",), "save_cache": ("session",),
+             "admit": ("loop",)}
 #: the live knobs (tuning/live.LIVE_KNOBS) that act on a rank's own
 #: engine, so a change on rank 0 must reach every rank
 SETS = knobs.aliases("decode_chunk") + knobs.aliases("cache_limit_gb")
