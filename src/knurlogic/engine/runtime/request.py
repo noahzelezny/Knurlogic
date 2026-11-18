@@ -48,10 +48,14 @@ class Delta:
     #: (token, logprob, top) for each token whose text is in this delta,
     #: when the request asked for logprobs
     logprobs: list[tuple] = field(default_factory=list)
+    #: (token, logprob, top) for each scored prompt token, oldest first:
+    #: once, before the reply's first text, when the request asked for
+    #: prompt_logprobs
+    prompt_logprobs: list[tuple] = field(default_factory=list)
 
     def __bool__(self):
         return bool(self.reasoning or self.content or self.tool_calls
-                    or self.finish or self.logprobs)
+                    or self.finish or self.logprobs or self.prompt_logprobs)
 
 
 class Request:

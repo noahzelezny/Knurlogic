@@ -89,6 +89,10 @@ class RowParams:
     #: drafting row (same checkpoints, same verify steps); nothing here
     #: seeds or runs a head for it.
     mirror: bool = False
+    #: score the prompt's last N tokens (the request's `prompt_logprobs`):
+    #: the final prefill forward is widened to cover them, so admission
+    #: needs start_pos <= n - 1 - N (the scheduler caps the cache hit)
+    prompt_logprobs: int = 0
 
 
 @dataclass
@@ -112,6 +116,9 @@ class Row:
     #: True when the family gave explicit position ids for this row; decode
     #: then passes `position_ids` for the whole batch (see MTPBatch._pos_kw).
     mrope: bool = False
+    #: [N, V] float32 log-softmax rows scoring the prompt's last N tokens
+    #: (RowParams.prompt_logprobs), lazy; None when not asked
+    prompt_lp: mx.array | None = None
 
 
 @dataclass
@@ -257,6 +264,12 @@ def admit(
     the trunk prefills: its cache holds the trunk's own positions (no
     one-step lag), so a checkpoint's head cache is at c and `h` is None.
     The row enters decoding with no draft; the first step drafts.
+
+    PROMPT LOGPROBS. With `params.prompt_logprobs` N, the last forward is
+    widened back to n-1-N (snapped down out of an image span), so its
+    logits teacher-force the prompt's own last N tokens; the Row carries
+    their log-softmax rows (`prompt_lp`). A checkpoint past that point is
+    not stored (prefill no longer stops there).
     """
 
     if ids.ndim == 1:
@@ -281,7 +294,8 @@ def admit(
             )
 
     spans = [tuple(b) for b in (chunk_boundaries or ())]
-    last = _snap_down(n - 1, spans, start_pos)
+    last = _snap_down(_scoring_start(n, params.prompt_logprobs, start_pos),
+                      spans, start_pos)
 
     def _kw(a: int, b: int) -> dict:
         return _span_kwargs(embeds, extras, a - start_pos, b - start_pos)
@@ -336,7 +350,31 @@ def admit(
         uid=uid, params=params, cache=cache, hcache=dcache, t1=t1,
         row_t1=row_t1, draft_row=draft_row, n_prompt=n, drafts=row_drafts,
         rope_delta=int(rope_delta), mrope=bool(mrope),
+        prompt_lp=_tail_logprobs(logits, params.prompt_logprobs),
     )
+
+
+def _scoring_start(n: int, scored: int, start_pos: int) -> int:
+    """Where the last forward of an n-token prompt starts so that it
+    scores the last `scored` tokens: n-1-scored (n-1 for none). A prefill
+    starting past it would leave them uncomputed: ValueError."""
+    at = n - 1 - scored
+    if not 0 <= start_pos <= at:
+        raise ValueError(f"scoring the last {scored} of {n} prompt tokens "
+                         f"needs a prefill from at most {at}; this one "
+                         f"starts at {start_pos}")
+    return at
+
+
+def _tail_logprobs(logits: mx.array, scored: int) -> mx.array | None:
+    """[N, V] float32 log-softmax rows of the last forward's logits that
+    score the prompt's last N tokens (logits at p score ids[p + 1]: the
+    rows before the last), lazy; only those rows are normalised. None for
+    N 0."""
+    if not scored:
+        return None
+    lp = logits[0, -(scored + 1):-1].astype(mx.float32)
+    return lp - mx.logsumexp(lp, axis=-1, keepdims=True)
 
 
 def _span_kwargs(embeds, extras, a: int, b: int) -> dict:

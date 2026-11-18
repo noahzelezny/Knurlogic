@@ -201,6 +201,54 @@ def test_a_shared_prefix_is_reused_from_the_prompt_cache(sched):
     assert usage["prompt_tokens_details"]["cached_tokens"] == len(p) - 1
 
 
+def test_prompt_logprobs_cap_the_cache_hit_before_the_scored_tail(sched):
+    """The same prompt again with prompt_logprobs N: the cache serves at
+    most the tokens before the scoring forward (n-1-N), so the tail is
+    recomputed; its scores arrive as one delta before the reply."""
+    p, k = sched.prompts[2], 10
+    _collect(sched.submit(_job(p, max_tokens=4)))
+    job = sched.submit(_job(p, max_tokens=4, prompt_logprobs=k))
+    first, scored = None, []
+    while True:
+        kind, val = job.outbox.get(timeout=60)
+        if kind == "delta":
+            if val.prompt_logprobs:
+                assert first is None, "scores after the reply began"
+                scored += val.prompt_logprobs
+            elif first is None and (val.content or val.reasoning):
+                first = val
+        elif kind == "done":
+            usage = val
+            break
+        else:
+            assert kind == "progress", val
+    assert [t for t, _, _ in scored] == p[-k:]
+    assert all(lp <= 0 for _, lp, _ in scored)
+    assert usage["prompt_tokens_details"]["cached_tokens"] <= len(p) - 1 - k
+
+
+def test_prompt_logprobs_not_shorter_than_the_prompt_is_refused(sched):
+    from knurlogic.engine.runtime import prompt as P
+    p = sched.prompts[1]
+    _, err = _collect(sched.submit(_job(p, max_tokens=2,
+                                        prompt_logprobs=len(p))))
+    assert isinstance(err, P.PromptError) and "prompt_logprobs" in str(err)
+
+
+def test_prompt_logprobs_on_a_split_model_is_refused():
+    from types import SimpleNamespace
+
+    from knurlogic.engine.runtime import prompt as P
+    from knurlogic.engine.runtime.scheduler import Scheduler
+    split = SimpleNamespace(tensor=object())
+    with pytest.raises(P.PromptError, match="split"):
+        Scheduler._reusable(split, _job([1, 2, 3], prompt_logprobs=1),
+                            [1, 2, 3])
+    whole = SimpleNamespace(tensor=None)
+    assert Scheduler._reusable(whole, _job([1], prompt_logprobs=2),
+                               [1, 2, 3, 4]) == [1]
+
+
 def test_memory_past_the_limit_empties_the_prompt_cache_then_stops_the_newest():
     """A step that outgrows the working set aborts the process in Metal, so
     the scheduler gives up the prompt cache first, then the newest rows,

@@ -177,6 +177,7 @@ def build_job(body: dict, *, chat: bool, translate: Callable | None = None,
                        param="stop")
     logprobs = bool(body.get("logprobs", False))
     top = _num(body, "top_logprobs", int, 0, 20) or 0
+    scored = _num(body, "prompt_logprobs", int, 1) or 0
 
     ctx: dict[str, Any] = {"stream": bool(body.get("stream", False)),
            "include_usage": bool((body.get("stream_options") or {}).get(
@@ -211,6 +212,10 @@ def build_job(body: dict, *, chat: bool, translate: Callable | None = None,
             if not has_vision():
                 from knurlogic.engine.model.vision import no_vision_why
                 raise ApiError(400, no_vision_why(), param="messages")
+            if scored:
+                raise ApiError(400, "prompt_logprobs is not supported on a "
+                                    "request with images",
+                               param="prompt_logprobs")
         kwargs = body.get("chat_template_kwargs")
         if translate is not None:
             from knurlogic.engine.model import thinking
@@ -237,7 +242,7 @@ def build_job(body: dict, *, chat: bool, translate: Callable | None = None,
         req, args = P.ChatRequest("text", prompt), P.PromptArgs()
     job = Job(req, args, max_tokens=max_tokens, sampling=sampling,
               penalties=penalties, stops=stops, logprobs=logprobs,
-              top_logprobs=top)
+              top_logprobs=top, prompt_logprobs=scored)
     auto = (ctx["thinking"] or {}).get("auto")
     if auto is not None and auto.get("state") == "ready":
         # the probe stops this request's thinking (engine/probe/stop);
@@ -342,6 +347,7 @@ class Reply:
     def complete(self, first) -> dict:
         reasoning, content, calls, lps, finish, usage = "", "", [], [], \
             "stop", {}
+        scored: list = []
         ev = first
         while True:
             kind, val = ev
@@ -352,6 +358,7 @@ class Reply:
                 content += val.content
                 calls += val.tool_calls
                 lps += val.logprobs
+                scored += val.prompt_logprobs
                 finish = val.finish or finish
             elif kind == "done":
                 usage = val
@@ -378,6 +385,8 @@ class Reply:
             choice["text"] = content
         if lps:
             choice["logprobs"] = {"content": [self._lp(x) for x in lps]}
+        if scored:
+            choice["prompt_logprobs"] = [self._lp(x) for x in scored]
         out = {"id": self.id, "object": ("chat.completion"
                                          if self.ctx["chat"]
                                          else "text_completion"),
@@ -421,6 +430,7 @@ class Reply:
                 if self.ctx.get("progress"):
                     yield self.progress("prefill", val[0], val[1])
             elif kind == "delta":
+                yield from self._scored(obj, val)
                 d = {}
                 if self.ctx["chat"]:
                     text = val.content
@@ -474,7 +484,14 @@ class Reply:
             except queue.Empty:
                 continue
 
-    def _sse(self, obj, delta, finish, lps=None) -> bytes:
+    def _scored(self, obj, val) -> Iterator[bytes]:
+        """A delta's prompt_logprobs as their own chunk, before any of the
+        reply; nothing for a delta without them."""
+        if val.prompt_logprobs:
+            yield self._sse(obj, {} if self.ctx["chat"] else None, None,
+                            scored=[self._lp(x) for x in val.prompt_logprobs])
+
+    def _sse(self, obj, delta, finish, lps=None, scored=None) -> bytes:
         self._sent = time.monotonic()       # _next_event's silence clock
         ch = {"index": 0, "finish_reason": finish}
         if self.ctx["chat"]:
@@ -483,6 +500,8 @@ class Reply:
             ch.update(delta or {"text": ""})
         if lps:
             ch["logprobs"] = {"content": lps}
+        if scored:
+            ch["prompt_logprobs"] = scored
         return sse_data({"id": self.id, "object": obj, "created": self.created,
                       "model": self.model, "choices": [ch]})
 

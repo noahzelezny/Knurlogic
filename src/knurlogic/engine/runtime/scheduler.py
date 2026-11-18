@@ -43,11 +43,12 @@ from .executor import (
     Finished,
     LocalExecutor,
     Progress,
+    PromptLogprobs,
     RowFailure,
     Token,
 )
 from .memory_guard import MemoryGuard, OutOfMemory, RingWait, Wait
-from .request import Request
+from .request import Delta, Request
 from .timing import Spans, rates, step_bucket
 from .timing import enabled as spans_enabled
 
@@ -117,6 +118,8 @@ class Job:
     stops: list[str] = field(default_factory=list)
     logprobs: bool = False
     top_logprobs: int = 0
+    #: score the prompt's last N tokens, teacher-forced (0 none)
+    prompt_logprobs: int = 0
     #: filled by the scheduler: ("progress", (done, total)) / ("delta",
     #: Delta) / ("error", exc) / ("done", usage)
     outbox: queue.Queue = field(default_factory=queue.Queue)
@@ -967,6 +970,7 @@ class Scheduler(MemoryGuard, PromptCacheCommands):
             if sp is not None:
                 sp.to("tokenize")
             self._fit_answer(job, len(prompt))
+            reusable = self._reusable(job, prompt)
             s = getattr(job, "session", None)
             if s and getattr(job, "pin", False) and \
                     s not in self.cache.pinned:
@@ -975,7 +979,7 @@ class Scheduler(MemoryGuard, PromptCacheCommands):
             # restores nothing (PromptCacheCommands._restore_disk)
             self._read_back(job, prompt)
             hit = getattr(self.cache, "hit_length", lambda k, t: 0)(
-                self.host.model_key, prompt)
+                self.host.model_key, reusable) if reusable else 0
             conv = None
             if s:
                 self._diverged(job, prompt, hit)
@@ -986,7 +990,9 @@ class Scheduler(MemoryGuard, PromptCacheCommands):
             if sp is not None:
                 sp.to("admit_memory")
             chunk = int(self._chunk_pick or self.prefill_step_size)
-            cache, rest = self.cache.fetch(self.host.model_key, prompt)
+            cache, rest = (self.cache.fetch(self.host.model_key, reusable)
+                           if reusable else (None, []))
+            rest = list(rest) + prompt[len(reusable):]
             if self._restored and len(rest) < len(prompt):
                 self._disk_hit(job, prompt, len(prompt) - len(rest))
             if sp is not None:
@@ -1017,7 +1023,8 @@ class Scheduler(MemoryGuard, PromptCacheCommands):
                 segments=segs, max_tokens=job.max_tokens, cache=cache,
                 prefix=prompt[:len(prompt) - len(rest)],
                 sampling=sampling, processors=procs, state_machine=sm,
-                top_logprobs=job.top_logprobs, report=job.request,
+                top_logprobs=job.top_logprobs,
+                prompt_logprobs=job.prompt_logprobs, report=job.request,
                 wire=wire, chunk=chunk,
                 on_chunk=self._prefill_hook(job, len(prompt),
                                             len(prompt) - len(rest))))
@@ -1042,6 +1049,25 @@ class Scheduler(MemoryGuard, PromptCacheCommands):
             self.cache.trim_to(self.cache_bytes - ex.cache_nbytes)
         if sp is not None:
             sp.to("admit_other")
+
+    def _reusable(self, job: Job, prompt: list) -> list:
+        """The prefix of `prompt` the prompt cache may serve: all of it,
+        or with prompt_logprobs N everything before the forward that
+        scores the last N tokens (n-1-N), so they are recomputed -- the
+        cache's own nearest-entry rules (trim a longer entry, else a
+        shorter one) then apply to that key. PromptError when N cannot be
+        served: on a split, or not shorter than the prompt."""
+        k = job.prompt_logprobs
+        if not k:
+            return prompt
+        if self.tensor is not None:
+            raise P.PromptError("prompt_logprobs is not supported on a "
+                                "split model")
+        if k > len(prompt) - 1:
+            raise P.PromptError(
+                f"prompt_logprobs is {k}; this prompt is {len(prompt)} "
+                f"tokens, so at most {len(prompt) - 1} can be scored")
+        return prompt[:len(prompt) - 1 - k]
 
     def _prefill_hook(self, job: Job, total: int, hit: int):
         """(uid, done, total) -> stop?, called by the engine after every
@@ -1166,6 +1192,9 @@ class Scheduler(MemoryGuard, PromptCacheCommands):
                         self.host.model_key, e.tokens, e.cache, kind,
                         origin=("checkpoint", e.uid),
                         owner=entry_owner(row.job, e.uid, kind)))
+            elif isinstance(e, PromptLogprobs):
+                row.job.outbox.put(("delta", Delta(
+                    prompt_logprobs=e.entries)))
             elif isinstance(e, Token):
                 row.made += 1
                 if not row.first:

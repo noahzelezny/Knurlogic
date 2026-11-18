@@ -111,7 +111,8 @@ model that recommends nothing is greedy. What was used is reported in
 Accepted: `temperature`, `top_p`, `top_k`, `min_p`, `xtc_probability`,
 `xtc_threshold`, `seed`, `repetition_penalty`, `presence_penalty`,
 `frequency_penalty` (and their `*_context_size`), `logit_bias`, `stop`,
-`logprobs`, `top_logprobs` (0-20), `max_tokens` or `max_completion_tokens`.
+`logprobs`, `top_logprobs` (0-20), `prompt_logprobs` (see below),
+`max_tokens` or `max_completion_tokens`.
 Without `max_tokens` the answer may use the rest of the context window.
 `n` above 1 is refused: send the request n times (they are batched).
 
@@ -163,6 +164,20 @@ share it and differ only in the continued text reuse it.
 On the Messages API a last assistant message is continued
 this way without the flag, as Anthropic's prefill. A template that leaves
 the final turn's text out of its render answers 400.
+
+### Scoring the prompt's tail
+
+`prompt_logprobs: N` (an integer, at least 1) returns the log-probability
+of the prompt's own last N tokens, each scored by the model given
+everything before it (teacher-forced), from the same prefill that serves
+the request. With `continue_final_message` they are the continued text or
+thought. With `top_logprobs` each also lists its best alternatives. They
+are at `choices[0].prompt_logprobs`, oldest first, entries shaped like
+`logprobs.content`'s (`token`, `id`, `logprob`, `top_logprobs`); a stream
+sends them in their own chunk, on the choice, before the reply. The
+prompt cache still serves the history before them; those N tokens are
+always recomputed. A 400 for N not shorter than the prompt, a request with
+images, or a model split over a cluster.
 
 ## Tools
 

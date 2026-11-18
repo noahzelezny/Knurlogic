@@ -370,3 +370,96 @@ def test_on_a_ring_rank_0s_word_stops_every_rank_at_one_chunk():
     with pytest.raises(PrefillCancelled, match="client went away"):
         ex.gen._on_progress(7)(16, 80)        # one machine: the hook decides
     ex.close()
+
+
+def _teacher_forced(model, prompt, k):
+    """The last k prompt tokens' log-probs from one fresh forward over the
+    whole prompt: the reference prompt_logprobs must match."""
+    logits = model(mx.array(prompt)[None])[0].astype(mx.float32)
+    lp = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+    n = len(prompt)
+    rows = lp[n - 1 - k:n - 1]
+    own = mx.take_along_axis(rows, mx.array(prompt[n - k:])[:, None],
+                             axis=-1)[:, 0]
+    return own.tolist(), rows
+
+
+@pytest.mark.parametrize("drafting", [True, False])
+@pytest.mark.parametrize("cached", [False, True])
+def test_prompt_logprobs_are_the_teacher_forced_scores_of_the_tail(
+        drafting, cached):
+    """A row asking for prompt_logprobs N gets one PromptLogprobs event,
+    before its first token: the last N prompt tokens, each with the
+    log-prob a full forward gives it, and its top alternatives -- with or
+    without the history coming from a cached checkpoint."""
+    import copy
+
+    from knurlogic.engine.runtime.executor import (
+        Admission,
+        Checkpoint,
+        PromptLogprobs,
+        Token,
+    )
+    model, head, prompts = _tiny(512)
+    head = head if drafting else None
+    prompt, k = prompts[2], 12
+    sys_, user = prompt[:40], prompt[40:]
+    ex = _executor(model, head)
+    adm = {"max_tokens": 3, "top_logprobs": 3, "prompt_logprobs": k}
+    if cached:
+        uid = ex.insert(Admission(segments=[sys_, [0]], max_tokens=1))
+        _, events = _drain(ex, [uid])
+        cp = next(e for e in events if isinstance(e, Checkpoint)
+                  and e.tokens == sys_)
+        class Req:
+            pass
+        req = Req()
+        uid = ex.insert(Admission(segments=[user], prefix=sys_,
+                                  cache=copy.deepcopy(cp.cache), report=req,
+                                  **adm))
+    else:
+        uid = ex.insert(Admission(segments=[sys_, user], **adm))
+    _, events = _drain(ex, [uid])
+    mine = [e for e in events if e.uid == uid
+            and isinstance(e, (PromptLogprobs, Token))]
+    assert isinstance(mine[0], PromptLogprobs)
+    assert not [e for e in mine[1:] if isinstance(e, PromptLogprobs)]
+    got = mine[0].entries
+    want, rows = _teacher_forced(model, prompt, k)
+    assert [t for t, _, _ in got] == prompt[-k:]
+    assert [lp for _, lp, _ in got] == pytest.approx(want, abs=1e-4)
+    best = mx.argsort(-rows, axis=-1)[:, :3].tolist()
+    assert [[t for t, _ in top] for _, _, top in got] == best
+    if cached:
+        from knurlogic.engine.prompt_cache import report as cache_report
+        assert cache_report.of(req)["used"] == len(sys_)
+    ex.close()
+
+
+def test_a_cache_hit_reaching_into_the_scored_tail_is_refused_by_admit():
+    """admit needs the prefill to start before the scoring forward
+    (n-1-N): a hit past it would leave the tail's scores uncomputed. The
+    scheduler caps the hit; a row given one anyway fails, it is not
+    scored wrong."""
+    import copy
+
+    from knurlogic.engine.runtime.executor import (
+        Admission,
+        Checkpoint,
+        PromptLogprobs,
+        RowFailure,
+    )
+    model, head, prompts = _tiny(512)
+    prompt = prompts[2]
+    ex = _executor(model, head)
+    uid = ex.insert(Admission(segments=[prompt[:40], [0]], max_tokens=1))
+    _, events = _drain(ex, [uid])
+    cp = next(e for e in events if isinstance(e, Checkpoint)
+              and e.tokens == prompt[:40])
+    uid = ex.insert(Admission(segments=[prompt[40:]], prefix=prompt[:40],
+                              cache=copy.deepcopy(cp.cache), max_tokens=2,
+                              prompt_logprobs=len(prompt) - 40))
+    _, events = _drain(ex, [uid])
+    assert [e for e in events if isinstance(e, RowFailure)]
+    assert not [e for e in events if isinstance(e, PromptLogprobs)]
+    ex.close()

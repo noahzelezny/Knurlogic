@@ -288,6 +288,11 @@ class MTPBatchGenerator(BatchGenerator):
         self._failed: dict = {}
         # uid -> the server's request object, for its cache report.
         self._requests: dict = {}
+        # uid -> N, the prompt tokens a row scores (prompt_logprobs); and
+        # uid -> ([N, V] log-softmax rows, the N scored tokens) once
+        # admitted, until the executor takes them
+        self._score_n: dict = {}
+        self._scored: dict = {}
         self._stats = stats if stats is not None else {}
         if name:
             logger.info("batch engine drafting with the %s MTP head", name)
@@ -388,7 +393,8 @@ class MTPBatchGenerator(BatchGenerator):
                            dist=make_distribution(**sampling),
                            processors=list(procs or []), eos=set(),
                            drafts=drafts, mirror=self._head is None,
-                           keys=Keys(seed, pins) if seed is not None else None)
+                           keys=Keys(seed, pins) if seed is not None else None,
+                           prompt_logprobs=self._score_n.pop(uid, 0))
         try:
             with mx.stream(self._stream):
                 if vis is None:
@@ -422,6 +428,10 @@ class MTPBatchGenerator(BatchGenerator):
                             on_progress=self._on_progress(uid), **kw)
                 if stash:
                     self._ckpt_pending[uid] = stash
+                if row.prompt_lp is not None:
+                    k = params.prompt_logprobs
+                    self._scored[uid] = (row.prompt_lp, list(prompt[n - k:]))
+                    row.prompt_lp = None
                 self._report(uid, prompt, len(prefix), hit, n,
                              "checkpoint" if via["checkpoint"] else None,
                              len(stash), vis)
@@ -607,9 +617,12 @@ class MTPBatchGenerator(BatchGenerator):
     def insert_segments(self, segments, max_tokens=None, caches=None,
                         all_tokens=None, samplers=None,
                         logits_processors=None, stop_sequences=None, *,
-                        reports=None, control=None):
+                        reports=None, control=None, prompt_logprobs=None):
         """`reports`: one object per row to receive its cache report (the
         executor passes them; engine/prompt_cache/report.attach).
+        `prompt_logprobs`: per row, how many trailing prompt tokens to
+        score (0 none); each row's prompt cache hit must stop short of
+        them (admit). The scores are read with `take_prompt_logprobs`.
         `control`: one runtime/control_tokens.ControlMachine per row (None: the
         generator's stop tokens). It rides in the queue entry's last slot,
         which mlx-lm names stop_sequences: this generator never hands rows
@@ -628,7 +641,16 @@ class MTPBatchGenerator(BatchGenerator):
         for u, r in zip(uids, reports or []):
             if r is not None:
                 self._requests[u] = r
+        for u, k in zip(uids, prompt_logprobs or []):
+            if k:
+                self._score_n[u] = int(k)
         return uids
+
+    def take_prompt_logprobs(self) -> dict:
+        """{uid: ([N, V] float32 log-softmax rows, the N prompt tokens they
+        score)} of the rows admitted since the last call, taken."""
+        out, self._scored = self._scored, {}
+        return out
 
     def _report_checkpoint(self) -> list[PromptProcessingBatch.Response]:
         """One stored checkpoint per row per call, oldest first: the server
@@ -856,6 +878,8 @@ class MTPBatchGenerator(BatchGenerator):
         for u in uids:
             self._failed.pop(u, None)
             self._requests.pop(u, None)
+            self._score_n.pop(u, None)
+            self._scored.pop(u, None)
             self.prefill_hooks.pop(u, None)
         caches = self.extract_cache(uids) if return_prompt_caches else {}
         if self._vision is not None:

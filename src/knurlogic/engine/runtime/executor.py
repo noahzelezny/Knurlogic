@@ -9,6 +9,9 @@ process. Rules the executor keeps:
 
   * A token event carries the token and ITS logprob (plus top-k when
     asked), never a [V] row: what crosses a process boundary stays small.
+  * A row that asked to score its prompt's last N tokens (prompt_logprobs)
+    gets one `PromptLogprobs` event, before its first Token: per token,
+    the same (token, logprob, top) a Token carries.
   * A failure is a `RowFailure` event for that row, not an exception; the
     executor has already dropped the row.
   * Admission carries the request's sampling parameters and the object
@@ -41,6 +44,9 @@ class Admission:
     #: for the engine's default
     state_machine: Any = None
     top_logprobs: int = 0
+    #: how many trailing prompt tokens to score (0 none); the cache hit
+    #: must stop short of them (Scheduler._insert caps it)
+    prompt_logprobs: int = 0
     #: receives the cache report (engine/prompt_cache/report.attach)
     report: Any = None
     #: on a tensor ring, what the other ranks need to rebuild what is not
@@ -86,6 +92,14 @@ class Token:
 
 
 @dataclass
+class PromptLogprobs:
+    """The scores of a row's last prompt tokens, oldest first: (token,
+    logprob, top) per token, as `Request` keeps a generated one's."""
+    uid: int
+    entries: list[tuple]
+
+
+@dataclass
 class Finished:
     """After a row's finishing Token: its cache, keyed by every token it
     holds, for the prompt cache."""
@@ -100,7 +114,8 @@ class RowFailure:
     error: BaseException
 
 
-Event = Progress | Checkpoint | Token | Finished | RowFailure
+Event = (Progress | Checkpoint | PromptLogprobs | Token | Finished
+         | RowFailure)
 
 
 class LocalExecutor:
@@ -116,7 +131,7 @@ class LocalExecutor:
             caches=[a.cache], all_tokens=[list(a.prefix)],
             samplers=[dict(a.sampling)], logits_processors=[list(a.processors)],
             control=[a.state_machine] if a.state_machine else None,
-            reports=[a.report])
+            reports=[a.report], prompt_logprobs=[a.prompt_logprobs])
         if a.on_chunk is not None and \
                 hasattr(self.gen, "prefill_hooks"):
             self.gen.prefill_hooks[uid] = a.on_chunk
@@ -142,6 +157,9 @@ class LocalExecutor:
             out.append(Checkpoint(uid, list(key), cache))
         if failed:
             self.remove(failed)
+        for uid, (lp, toks) in self.gen.take_prompt_logprobs().items():
+            out.append(PromptLogprobs(uid, _scored(lp, toks,
+                                                   self._top.get(uid, 0))))
         for r in gen:
             k = self._top.get(r.uid, 0)
             out.append(Token(r.uid, r.token, r.logprobs[r.token].item(),
@@ -192,11 +210,26 @@ class LocalExecutor:
         self.gen.close()
 
 
-def _top(logprobs, k: int) -> list[tuple] | None:
+def _top(logprobs, k: int) -> list | None:
+    """The k best (token, logprob) of a [V] row, best first; of [N, V]
+    rows, one such list per row. None for k 0."""
     if not k:
         return None
     import mlx.core as mx
-    idx = mx.argpartition(-logprobs, kth=k - 1)[:k]
-    vals = logprobs[idx]
-    order = mx.argsort(-vals)
-    return list(zip(idx[order].tolist(), vals[order].tolist()))
+    idx = mx.argpartition(-logprobs, kth=k - 1, axis=-1)[..., :k]
+    vals = mx.take_along_axis(logprobs, idx, axis=-1)
+    order = mx.argsort(-vals, axis=-1)
+    idx = mx.take_along_axis(idx, order, axis=-1).tolist()
+    vals = mx.take_along_axis(vals, order, axis=-1).tolist()
+    if logprobs.ndim == 1:
+        return list(zip(idx, vals))
+    return [list(zip(i, v)) for i, v in zip(idx, vals)]
+
+
+def _scored(lp, tokens: list[int], k: int) -> list[tuple]:
+    """(token, logprob, top) for each of `tokens`, scored by the matching
+    row of `lp` ([N, V] log-softmax)."""
+    import mlx.core as mx
+    own = mx.take_along_axis(lp, mx.array(tokens)[:, None], axis=-1)[:, 0]
+    tops = _top(lp, k) or [None] * len(tokens)
+    return list(zip(tokens, own.tolist(), tops))
