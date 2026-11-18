@@ -3,6 +3,8 @@ template (no model)."""
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from knurlogic.engine.model import thinking  # noqa: E402
@@ -39,24 +41,28 @@ class Tok:
                    default=-1)
 
 
+def _joined(segs):
+    return [t for s in segs for t in s]
+
+
 def _req(*msgs):
     return P.ChatRequest(messages=[{"role": r, "content": c}
                                    for r, c in msgs])
 
 
 def test_an_open_think_block_starts_in_reasoning():
-    p, segs, types, state = P.tokenize(None, Tok(), _req(("user", "hi")),
+    p, segs, _types, state = P.tokenize(None, Tok(), _req(("user", "hi")),
                                        P.PromptArgs())
     assert p[-1] == TS and state == "reasoning"
-    assert sum(segs, []) == p
+    assert _joined(segs) == p
 
 
 def test_close_think_ends_the_prompt_closed_and_starts_normal():
     args = P.PromptArgs({thinking.CLOSE: True})
-    p, segs, types, state = P.tokenize(None, Tok(), _req(("user", "hi")),
+    p, segs, _types, state = P.tokenize(None, Tok(), _req(("user", "hi")),
                                        args)
     assert p[-2:] == [TS, TE] and state == "normal"
-    assert sum(segs, []) == p
+    assert _joined(segs) == p
 
 
 def test_the_system_prompt_gets_its_own_segment():
@@ -66,7 +72,7 @@ def test_the_system_prompt_gets_its_own_segment():
     # up to where the system render and the prompt first differ: the
     # empty user turn's header is shared too (mlx-lm's rule)
     assert types[0] == "system" and segs[0] == [SYS, 7, 7, 7, 7, END, USR]
-    assert sum(segs, []) == p
+    assert _joined(segs) == p
 
 
 def test_a_turn_ending_in_a_tool_result_is_checkpointed_like_a_user_turn():
@@ -80,7 +86,7 @@ def test_a_turn_ending_in_a_tool_result_is_checkpointed_like_a_user_turn():
                           ("assistant", "call"), ("tool", "result")),
         P.PromptArgs())
     assert types == ["system", "user", "assistant"]
-    assert segs[-1] == [GEN, TS] and sum(segs, []) == p
+    assert segs[-1] == [GEN, TS] and _joined(segs) == p
     # an assistant prefill (the last message is the assistant's) stays one
     p, segs, types, _ = P.tokenize(
         None, Tok(), _req(("user", "hi"), ("assistant", "par")),
@@ -219,13 +225,13 @@ def test_the_conversation_checkpoint_ends_before_the_generation_prompt():
     re-prefilled 13.9k tokens on Qwen3.6-35B)."""
     hist = _req(("user", "goal"), ("assistant", "calling"), ("user", "why?"))
     p, segs, types, _ = P.tokenize(None, Tok(), hist, P.PromptArgs())
-    assert sum(segs, []) == p
+    assert _joined(segs) == p
     ends, at = [], 0
     for s in segs[:-1]:
         at += len(s)
         ends.append(at)
-    ask = P.ChatRequest(messages=hist.messages
-                        + [{"role": "user", "content": "summarize"}])
+    ask = P.ChatRequest(messages=[*hist.messages,
+                                  {"role": "user", "content": "summarize"}])
     q, _, _, _ = P.tokenize(None, Tok(), ask,
                             P.PromptArgs({thinking.CLOSE: True}))
     assert any(q[:e] == p[:e] and e == len(p) - 2 for e in ends), (ends, p)
@@ -259,7 +265,10 @@ class QwenTok:
         t = self._env.from_string(chat_template or self.chat_template)
         s = t.render(messages=messages,
                      add_generation_prompt=add_generation_prompt, **kw)
-        return [ord(c) for c in s]
+        return [ord(c) for c in s] if tokenize else s
+
+    def encode(self, text, add_special_tokens=True):
+        return [ord(c) for c in text]
 
     def _rfind(self, p, word, start):
         s = "".join(map(chr, p))
@@ -306,7 +315,7 @@ def test_a_user_turn_after_tool_calls_continues_from_the_checkpoint():
     a, segs, _, _ = P.tokenize(None, tok, P.ChatRequest(messages=h),
                                P.PromptArgs())
     b, _, _, _ = P.tokenize(None, tok, P.ChatRequest(
-        messages=h + [{"role": "user", "content": "Summarize."}]),
+        messages=[*h, {"role": "user", "content": "Summarize."}]),
         P.PromptArgs())
     ends = _checkpoints(segs)
     assert ends and b[:ends[-1]] == a[:ends[-1]]
@@ -319,7 +328,7 @@ def test_a_request_can_turn_preserve_thinking_off():
     args = P.PromptArgs({"preserve_thinking": False})
     a, segs, _, _ = P.tokenize(None, tok, P.ChatRequest(messages=h), args)
     b, _, _, _ = P.tokenize(None, tok, P.ChatRequest(
-        messages=h + [{"role": "user", "content": "Summarize."}]), args)
+        messages=[*h, {"role": "user", "content": "Summarize."}]), args)
     # the template's own behaviour: earlier turns lose their think blocks
     assert b[:_checkpoints(segs)[-1]] != a[:_checkpoints(segs)[-1]]
     assert "<think>" not in "".join(map(chr, b))[:-10]
@@ -351,7 +360,7 @@ def test_qwen3_5_user_turn_after_tool_calls_continues_from_the_checkpoint():
                                P.PromptArgs())
     for ask in ("Summarize.", "Next question."):
         b, _, _, _ = P.tokenize(None, tok, P.ChatRequest(
-            messages=h + [{"role": "user", "content": ask}]), P.PromptArgs())
+            messages=[*h, {"role": "user", "content": ask}]), P.PromptArgs())
         ends = _checkpoints(segs)
         assert ends and b[:ends[-1]] == a[:ends[-1]]
     assert "<think>\nwhy\n</think>" in "".join(map(chr, b))
@@ -359,8 +368,50 @@ def test_qwen3_5_user_turn_after_tool_calls_continues_from_the_checkpoint():
 
 def test_qwen3_5_preserve_thinking_off_is_the_templates_own_render():
     tok = QwenTok(QWEN3_5)
-    h = _agent_history() + [{"role": "user", "content": "Summarize."}]
+    h = [*_agent_history(), {"role": "user", "content": "Summarize."}]
     off = P.tokenize(None, tok, P.ChatRequest(messages=h),
                      P.PromptArgs({"preserve_thinking": False}))[0]
     raw = tok.apply_chat_template(P.flatten(h), add_generation_prompt=True)
     assert off == raw
+
+
+def _continuing(golden, last):
+    hist = [{"role": "user", "content": "Sort the list."}]
+    req = P.ChatRequest(messages=[*hist, last], continue_final=True)
+    tok = QwenTok(golden)
+    p, segs, _types, state = P.tokenize(None, tok, req, P.PromptArgs())
+    text = "".join(map(chr, p))
+    assert _joined(segs) == p
+    # siblings branching from the history share it as a checkpoint
+    hist_end = len(tok.apply_chat_template(hist, tokenize=False))
+    assert hist_end in _checkpoints(segs)
+    return text, state
+
+
+@pytest.mark.parametrize("golden", ["qwen3_5_chat_template.jinja",
+                                    "qwen3_6_chat_template.jinja"])
+def test_continue_final_message_keeps_the_reasoning_open(golden):
+    """A judge's thought injected as the start of the model's own thinking:
+    the prompt ends inside the think block, so the row keeps thinking."""
+    text, state = _continuing(golden, {
+        "role": "assistant", "content": "",
+        "reasoning_content": "I should check the list is sorted."})
+    assert text.endswith("<|im_start|>assistant\n<think>\n"
+                         "I should check the list is sorted.")
+    assert state == "reasoning"
+
+
+@pytest.mark.parametrize("golden", ["qwen3_5_chat_template.jinja",
+                                    "qwen3_6_chat_template.jinja"])
+def test_continue_final_message_continues_the_content(golden):
+    text, state = _continuing(golden, {"role": "assistant",
+                                       "content": "The sorted list is"})
+    assert text.endswith("</think>\n\nThe sorted list is")
+    assert state == "normal"
+
+
+def test_continue_final_message_needs_an_assistant_turn_last():
+    req = P.ChatRequest(messages=[{"role": "user", "content": "hi"}],
+                        continue_final=True)
+    with pytest.raises(P.PromptError, match="assistant"):
+        P.tokenize(None, QwenTok(), req, P.PromptArgs())

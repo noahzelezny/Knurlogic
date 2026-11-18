@@ -150,6 +150,20 @@ the next loop ends the thinking instead. Off unless asked. What it did is
 in `usage.knurlogic.thinking.loop`: `nudges`, `halted`, and each loop's
 `at_token`, `repeats` and `period_lines`.
 
+### Continuing a reply
+
+`continue_final_message: true` makes the model carry on the last message,
+which must be the assistant's and have no tool calls, instead of answering
+it. With `content`, the reply continues that text. With no `content` and a
+`reasoning_content`, the think block stays open: the model keeps thinking
+from the given thought as its own, then answers, and its output streams as
+reasoning first. The returned text is only what the model added. The
+history before that message is a prompt-cache checkpoint, so branches that
+share it and differ only in the continued text reuse it.
+On the Messages API a last assistant message is continued
+this way without the flag, as Anthropic's prefill. A template that leaves
+the final turn's text out of its render answers 400.
+
 ## Tools
 
 Send OpenAI `tools` or Anthropic `tools`; calls come back as `tool_calls`

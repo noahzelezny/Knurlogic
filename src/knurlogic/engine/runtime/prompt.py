@@ -41,6 +41,11 @@ class ChatRequest:
     #: model makes (request.Request no_tools). "required" and a named tool
     #: go to a chat template that reads `tool_choice`; nothing enforces them.
     tool_choice: object = None
+    #: the last message is an assistant turn the model continues -- its
+    #: content, or its open reasoning when it has no content -- instead of
+    #: one it answers (OpenAI's `continue_final_message`, the Messages
+    #: API's prefill). See `_render_continuing`.
+    continue_final: bool = False
 
 
 @dataclass
@@ -240,7 +245,14 @@ def tokenize(gen, tokenizer, request: ChatRequest, args: PromptArgs):
     # tokenizer's template environment is not safe to share across threads.
     with thinking.render_lock:
         try:
+            if request.continue_final:
+                prompt = _render_continuing(tokenizer, messages, render)
+                # the history before the continued turn is the checkpoint
+                # siblings that branch from it share
+                return _segment(tokenizer, messages[:-1], render, prompt)
             prompt = _render(tokenizer, messages, render, close)
+        except PromptError:
+            raise
         # a chat template is third-party code; its failure is the request's refusal
         except Exception as e:
             raise PromptError(f"the chat template could not render this "
@@ -313,6 +325,40 @@ def _render(tokenizer, messages, render, close) -> list:
         messages, add_generation_prompt=True, tokenize=True, **render))
 
 
+#: where the continued text ends in the render: invisible separators
+#: around a word no tokenizer has as a control token
+_CUT = "\u2063knurlogic-continue\u2063"
+
+
+def _render_continuing(tokenizer, messages, render) -> list:
+    """The prompt that continues the final assistant message: its content,
+    or, with no content, its reasoning, left open (the think block is not
+    closed, so the row starts in reasoning). The template renders the turn
+    whole with a cut mark at the end of the text continued, and the prompt
+    is everything before the mark -- so it is the template's own spelling
+    of the turn, for any template that renders the turn at all."""
+    if not messages or messages[-1].get("role") != "assistant":
+        raise PromptError("continue_final_message needs the last message "
+                          "to be the assistant's")
+    if messages[-1].get("tool_calls"):
+        raise PromptError("continue_final_message cannot continue a "
+                          "message that has tool calls")
+    last = dict(messages[-1])
+    rc = last.get("reasoning_content")
+    part = "content" if last.get("content") or not isinstance(rc, str) \
+        or not rc else "reasoning_content"
+    last[part] = (last.get(part) or "") + _CUT
+    text = tokenizer.apply_chat_template(
+        [*messages[:-1], last], add_generation_prompt=False, tokenize=False,
+        **render)
+    at = text.rfind(_CUT)
+    if at < 0:
+        raise PromptError(f"this model's chat template drops the final "
+                          f"assistant message's {part}, so it cannot be "
+                          f"continued")
+    return list(tokenizer.encode(text[:at], add_special_tokens=False))
+
+
 #: the roles a prompt may end with and still be cut into segments
 ANSWERED = ("user", "tool")
 
@@ -342,7 +388,7 @@ def _segment(tokenizer, messages, render, prompt):
     if n_sys:
         try:
             sys_tokens = list(tokenizer.apply_chat_template(
-                messages[:n_sys] + [{"role": "user", "content": ""}],
+                [*messages[:n_sys], {"role": "user", "content": ""}],
                 add_generation_prompt=False, tokenize=True, **render))
         except _templates.TEMPLATE_ERRORS:
             sys_tokens = []

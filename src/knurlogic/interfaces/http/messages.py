@@ -164,6 +164,12 @@ def to_openai(req: dict) -> dict:
         "messages": out_msgs,
         "stream": bool(req.get("stream")),
     }
+    # a final assistant message is a prefill the model continues, as the
+    # Messages API reads it
+    if out_msgs and out_msgs[-1]["role"] == "assistant" \
+            and not out_msgs[-1].get("tool_calls") \
+            and "compaction" not in out_msgs[-1]:
+        body["continue_final_message"] = True
     if req.get("max_tokens"):
         body["max_tokens"] = req["max_tokens"]
     for k in ("temperature", "top_p"):

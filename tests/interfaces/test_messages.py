@@ -263,3 +263,13 @@ def test_chat_template_kwargs_reach_the_template_as_on_openai():
     assert o["chat_template_kwargs"] == kw
     assert "chat_template_kwargs" not in M.to_openai(
         {"messages": [{"role": "user", "content": "hi"}]})
+
+
+def test_a_final_assistant_message_is_a_prefill_the_model_continues():
+    """The Messages API reads a last assistant message as the start of the
+    reply; a turn ending in a user message, or a tool call, does not."""
+    o = M.to_openai({"messages": [{"role": "user", "content": "hi"},
+                                  {"role": "assistant", "content": "Well,"}]})
+    assert o["continue_final_message"] is True
+    o = M.to_openai({"messages": [{"role": "user", "content": "hi"}]})
+    assert "continue_final_message" not in o

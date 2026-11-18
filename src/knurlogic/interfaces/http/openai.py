@@ -221,9 +221,14 @@ def build_job(body: dict, *, chat: bool, translate: Callable | None = None,
             ctx["exclude"] = thinking.excluded(body)
             if non_thinking and (ctx["thinking"] or {}).get("applied") == "off":
                 _non_thinking(body, non_thinking, sampling, penalties, ctx)
+        cont = body.get("continue_final_message")
+        cont = False if cont is None else cont
+        if not isinstance(cont, bool):
+            raise ApiError(400, "continue_final_message must be a boolean",
+                           param="continue_final_message")
         req = P.ChatRequest("chat", "", msgs, body.get("tools") or None,
                             body.get("role_mapping"),
-                            _tool_choice(body.get("tool_choice")))
+                            _tool_choice(body.get("tool_choice")), cont)
         args = P.PromptArgs(kwargs)
     else:
         prompt = body.get("prompt")
