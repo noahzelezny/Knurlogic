@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.1.10
+
+### Thinking
+
+* `reasoning_effort: "auto"` (and "auto" as a model's Thinking setting)
+  thinks at the template's top level and stops when a probe on the hidden
+  state reads the answer as ready: at each paragraph break inside the
+  thinking, the think block is closed once the probe's score reaches the
+  model's threshold. Seven probes ship fitted (Qwen 27B, 35B, 397B and
+  Qwen3.8 Flash, Gemma 26B, GLM-5.3, DeepSeek V4 Flash); any other base
+  model fits its own on the server's idle time once its Thinking is set to
+  auto.
+* `reasoning_loop` (off unless asked): a block of lines repeated verbatim
+  three times in the thinking gets a nudge written into it, streamed as
+  reasoning; after `halt_after` nudges the next loop ends the thinking.
+  `usage.knurlogic.thinking.loop` says what it did.
+
+### Embeddings
+
+* `POST /v1/embeddings` for Qwen3-Embedding. The embedder's buffer pool is
+  bounded at 256 MiB (it grew from 0.64 to 3.21 GiB over 7,151 texts), and
+  an idle embedder no longer blocks other loads on its Mac.
+
+### Prompt cache
+
+* A load restores nothing. A saved entry comes back when a request
+  continues it, or when a client asks: `POST /v1/prompt-cache/restore
+  {session}` reads back that session's longest entry. A 35B had sat at
+  loaded for 36 s restoring 40 entries for a request that used none.
+* `X-Cache-Keep: none`: a request leaves nothing behind but its system
+  prompt's checkpoint, for batches of one-off prompts that would evict
+  what is reused.
+
+### Temperature
+
+* An optional temperature limit (`KNURLOGIC_TEMP_LIMIT_C`, off unless set;
+  Settings -> Knurlogic -> Temperature) pauses generation between steps
+  while a machine's hottest sensor is at or over it, until it is 10 C
+  cooler or 2 min pass. On a split each machine reads its own sensors.
+* A machine at 80 C or more with no limit set shows a note under its
+  thermal row.
+
+### Streaming and tool calls
+
+* While decoding writes no visible bytes (reasoning the client excludes, a
+  tool call still being parsed), the stream sends a keepalive every 5 s,
+  so a client's idle-read timeout no longer fires on a healthy request.
+* When the request sent tools: a tool call whose tags reach the answer as
+  text is parsed as a tool call, and so is one made inside a think block
+  the model never closed, when the reply made neither an answer nor a
+  call.
+
+### Training through the model files
+
+* A backward pass runs through Qwen3.8-Flash-Next (`qwen4_exp`), Gemma 4
+  and DeepSeek-V4, for fitting and distilling quantized weights against
+  the code that serves them: top-k expert indices (and Flash-Next's
+  attention-indexer indices) carry no gradient, and DeepSeek's
+  `ops_only()` runs its Metal kernels' plain mlx fallbacks, which can be
+  differentiated. Serving is unchanged.
+
+### Page
+
+* An unload's `nodes` names its machine; an unload on this Mac takes the
+  port as well as the target.
+* A port's status rows belong to the process that answered: a model
+  loading on a port an unloaded one used no longer shows as the old model.
+* A Hugging Face snapshot is served by its repo id (a client naming the
+  repo got a 404).
+
 ## 0.1.9
 
 ### Clusters: stopping and unloading
