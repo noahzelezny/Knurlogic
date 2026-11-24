@@ -30,17 +30,19 @@ PROMPT_CACHE_POSTS = tuple(PROMPT_CACHE_PATH + p
 
 def prompt_cache_forward(handler, method: str, path: str, query: dict,
                          body: bytes, fetch=None, send=None) -> None:
-    """GET /v1/prompt-cache, POST /v1/prompt-cache/{save,drop,pin} on the
-    page: forwarded to the model server on this machine that serves the
+    """GET /v1/prompt-cache, POST /v1/prompt-cache/{save,drop,pin,park} on
+    the page: forwarded to the model server on this machine that serves the
     model named by a "model" query or body field; with none named, the only
-    one; several and none named is a 400 listing them. The loopback
-    operator only (the model server refuses anyone else; the page forwards
-    from loopback, so it must refuse first). `send`: (url, method, body)
+    one; several and none named is a 400 listing them. Refused first
+    unless the caller passes the peer gate (no Origin; loopback,
+    Thunderbolt or a --peer address), as the load routes do. `send`: (url, method, body)
     -> (status, doc), for tests."""
-    if not _loopback(handler):
-        send_json(handler, 403, router.api_error(
-            "permission_error",
-            "the prompt cache is managed from this machine (loopback) only"))
+    refused = peers.peer_refusal(
+        handler.headers, handler.client_address[0],
+        handler.connection.getsockname()[0], manual_hosts=peers.manual_hosts(),
+        what="prompt cache")
+    if refused:
+        send_json(handler, *refused)
         return
     model = router.requested_model(query, body)
     table = router.local_models(fetch)

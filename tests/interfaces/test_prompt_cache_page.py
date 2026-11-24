@@ -16,6 +16,7 @@ class _Handler:
         self.headers = {}
         self.wfile = io.BytesIO()
         self.code = None
+        self.connection = NS(getsockname=lambda: (ip, 5))
 
     def send_response(self, code):
         self.code = code
@@ -31,16 +32,21 @@ class _Handler:
 
 
 def _run(monkeypatch, table, method, path, query=None, body=b"", ip=None,
-         routed=None):
+         routed=None, manual=None, headers=None):
     monkeypatch.setattr(page_router, "local_models",
                         lambda fetch=None: dict(table))
     monkeypatch.setattr(page_router, "routable",
                         lambda fetch=None: dict(routed or table))
+    monkeypatch.setattr(page_peers, "manual_hosts",
+                        lambda: manual if manual is not None else [])
     sent = []
     h = _Handler(ip or "127.0.0.1")
+    if headers:
+        h.headers = headers
     page_prompt_cache.prompt_cache_forward(
         h, method, path, query or {}, body,
-        send=lambda url, m, b: sent.append((url, m, b)) or (200, {"ok": 1}))
+        send=lambda url, m, b: sent.append((url, m, b))
+        or (200, {"ok": 1}))
     return h, sent
 
 
@@ -123,10 +129,49 @@ def test_the_relay_serves_its_own_models_cache(monkeypatch):
     assert h.code == 404 and not sent
 
 
-def test_only_loopback(monkeypatch):
+def test_an_address_past_the_peer_gate_is_refused(monkeypatch):
     h, sent = _run(monkeypatch, {"glm": "http://127.0.0.1:8081"}, "GET",
                    "/v1/prompt-cache", ip="192.0.2.5")
     assert h.code == 403 and not sent
+
+
+def test_a_peer_address_is_accepted_and_forwarded(monkeypatch):
+    """192.0.2.5 resolves to bobs-mac.local, a --peer name: the gate lets
+    it in, so the call is forwarded to this machine's model server."""
+    monkeypatch.setattr(page_peers, "_addresses_of",
+                        lambda h: {"192.0.2.5"} if h == "bobs-mac.local"
+                        else set())
+    h, sent = _run(monkeypatch, {"glm": "http://127.0.0.1:8081"}, "POST",
+                   "/v1/prompt-cache/save", body=b"{}", ip="192.0.2.5",
+                   manual=["bobs-mac.local"])
+    assert h.code == 200 and sent == [
+        ("http://127.0.0.1:8081/v1/prompt-cache/save", "POST", b"{}")]
+
+
+def test_a_peer_lan_ip_is_refused(monkeypatch):
+    """A 192.0.2.5 that is not a --peer address (and not loopback) is
+    refused, even though bobs-mac.local is a named peer."""
+    monkeypatch.setattr(page_peers, "_addresses_of",
+                        lambda h: {"192.0.2.6"} if h == "bobs-mac.local"
+                        else set())
+    h, sent = _run(monkeypatch, {"glm": "http://127.0.0.1:8081"}, "POST",
+                   "/v1/prompt-cache/save", body=b"{}", ip="192.0.2.5",
+                   manual=["bobs-mac.local"])
+    assert h.code == 403 and not sent
+
+
+def test_any_origin_is_refused_from_loopback_too(monkeypatch):
+    h, sent = _run(monkeypatch, {"glm": "http://127.0.0.1:8081"}, "GET",
+                   "/v1/prompt-cache", ip="127.0.0.1",
+                   headers={"Origin": "http://example.com"})
+    assert h.code == 403 and not sent
+
+
+def test_loopback_still_allowed(monkeypatch):
+    h, sent = _run(monkeypatch, {"glm": "http://127.0.0.1:8081"}, "GET",
+                   "/v1/prompt-cache", ip="127.0.0.1")
+    assert h.code == 200 and sent == [
+        ("http://127.0.0.1:8081/v1/prompt-cache", "GET", None)]
 
 
 def test_the_client_headers_go_up_with_a_chat():

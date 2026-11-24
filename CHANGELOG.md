@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+* The page's prompt-cache routes (list, save, drop, pin, park) accept the
+  callers its load routes accept: loopback, Thunderbolt or a --peer
+  address, and never a web page (Origin).
+
 ## 0.1.10
 
 ### Thinking
