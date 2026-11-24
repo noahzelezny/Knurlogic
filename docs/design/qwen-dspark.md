@@ -66,28 +66,37 @@ config):
 | key | 35B value | |
 |---|---|---|
 | `dspark_block_size` | 8 | K drafted per pass (DeepSeek: 5) |
-| `dspark_target_layer_ids` | [11, 23, 35, 39] | trunk layers whose OUTPUT is the context; a config value, not a rule (DeepSeek takes its last 3) |
+| `dspark_target_layer_ids` | [11, 23, 35, 39] | trunk layers whose OUTPUT is the context; a config value, not a rule, and any count (main_proj is [D, D x len]; VQ Lab tries 6 spread: 1,8,15,23,30,37) |
 | `dspark_markov_rank` | 256 | as DeepSeek |
+| `dspark_window` | 128 / 1024 / 4096 (VQ Lab trains each) | committed positions each stage attends to; DeepSeek uses its trunk's sliding_window, Qwen has none, so it is a key (published Qwen DSpark heads: 4096) |
+| `dspark_num_stages` | 2 (any N >= 1) | stage 0 holds main_proj/main_norm, the last holds norm + markov + confidence, middle stages only the trunk-shaped layer |
+| `dspark_target_norm` | absent (off) or true | when on, `mtp.0.target_norms.<i>.weight` [D], a plain RMSNorm gain (trunk rms_norm_eps, no +1), on target i's output before the concat |
 | `dspark_noise_token_id` | 248319 | the last padded id: decodes to '', not special (tokenizer has 248077) |
 
 The sidecar `dspark-head.safetensors` sits beside the trunk, outside its
-index. Two stages, keys under `mtp.<stage>.` in the trunk's layer names;
-each stage is a full-attention layer in the trunk's attention shape (16
-q / 2 kv heads, head_dim 256) with a dense SwiGLU (intermediate 4096):
+index. `dspark_num_stages` stages (default 2), keys under `mtp.<stage>.`
+in the trunk's layer names; each stage is a full-attention layer in the
+trunk's attention shape (16 q / 2 kv heads, head_dim 256) with a dense
+SwiGLU (intermediate 4096); a middle stage holds only that layer:
 
     input_layernorm.weight, post_attention_layernorm.weight
     self_attn.{q_proj, k_proj, v_proj, o_proj}.weight, self_attn.{q_norm, k_norm}.weight
     mlp.{gate_proj, up_proj, down_proj}.weight
-  stage 0:    main_proj.weight [D, D * n_targets], main_norm.weight
+  stage 0:    main_proj.weight [D, D * n_targets], main_norm.weight,
+              target_norms.<i>.weight [D] (only with dspark_target_norm)
   last stage: norm.weight, markov_head.markov_w1.weight,
               markov_head.markov_w2.weight, confidence_head.proj.weight
 
-Embedding and lm_head are the trunk's. The first drafter is bf16; any
-linear may be quantized later (the recipe is read off the tensors). The
-stage attends over a window of committed positions plus the whole block
-with no causal mask inside it, as DeepSeek's does; q_proj's output
-carries the trunk's gate half if the trunk's attention does (match the
-trunk's shapes exactly).
+Targets are each listed decoder layer's output (the last layer before
+the final norm); with target_norm on, each is normed, then concatenated
+in list order, then main_proj, then main_norm. Every block depth attends
+to the same window p-W+1..p (the published Qwen3DSpark head shrinks it
+per depth; ours does not). Embedding and lm_head are the trunk's. The
+first drafter is bf16; any linear may be quantized later (the recipe is
+read off the tensors). The stage attends over the last `dspark_window`
+committed positions plus the whole block with no causal mask inside it,
+as DeepSeek's does; q_proj's output carries the trunk's gate half if the
+trunk's attention does (match the trunk's shapes exactly).
 
 Done when: a random-init sidecar from VQ Lab loads, drafts and verifies
 (the emitted tokens equal plain decoding: greedy and seeded), on one
