@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Chat
+
+* `continue_final_message` continues the last assistant message instead of
+  answering it: its content, or with none its reasoning, left open. The
+  Messages API continues a final assistant message.
+* `prompt_logprobs` returns the log-probability of the prompt's own last N
+  tokens, from the prefill that serves the request. Refused (400) on a split
+  model, with images, or for N not shorter than the prompt.
+
+### Thinking
+
+* Thinking: auto stops on a pipeline split when its probe's layer is on
+  rank 0. A tensor split still serves it unstopped and says why.
+* GLM-5.3-Flash's auto stop has a runaway gate: a stop that reads as one
+  whose answer would keep deliberating waits for the next break, at most
+  twice. Every check is in `usage.knurlogic.thinking.auto`.
+
+### Page
+
 * The page's prompt-cache routes (list, save, drop, pin, park) accept the
   callers its load routes accept: loopback, Thunderbolt or a --peer
   address, and never a web page (Origin).

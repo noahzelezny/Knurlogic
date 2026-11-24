@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from knurlogic.engine.probe import stop as S
+from knurlogic.engine.probe import store
 
 # id -> text: 0 "a", 1 ".\n\n", 2 "\n", 3 "<think>", 4 "</think>", 5 "b"
 TEXT = ["a", ".\n\n", "\n", "<think>", "</think>", "b"]
@@ -163,3 +164,52 @@ def test_an_unready_probe_leaves_every_token_as_it_was(always, monkeypatch):
     out, stop = _generate(always, monkeypatch, bias=-30.0)
     assert out == plain
     assert not stop.report["stopped"] and stop.report["breaks_read"] > 0
+
+
+def _gated(rep, **kw):
+    risk = store.Risk(layer=0, w=np.zeros(1, np.float32), b=0.0,
+                      threshold=0.0, **kw)
+    return S.AutoStop(Tok(), reasoning=True, threshold=0.9, report=rep,
+                      risk=risk)
+
+
+def _break_at(st, hist, logit):
+    """Read a confident break at len(hist) with runaway logit `logit`."""
+    st.feed(len(hist), mx.array(0.95), None, mx.array(logit))
+    return _forced(_call(st, hist))
+
+
+def test_a_risky_stop_waits_for_the_next_break():
+    rep = {}
+    st = _gated(rep)
+    assert _break_at(st, [0, 1], 1.0) is None          # risky: declined
+    assert _break_at(st, [0, 1, 0, 1], -1.0) == 4      # safe: stops
+    assert rep["stopped"] and rep["stopped_at_token"] == 4
+    assert rep["deferrals"] == 1 and rep["risk_threshold"] == 0.0
+    assert rep["risk_checks"] == [
+        {"at_token": 2, "logit": 1.0, "deferred": True},
+        {"at_token": 4, "logit": -1.0, "deferred": False}]
+
+
+def test_after_max_defer_the_stop_fires_however_risky():
+    rep = {}
+    st = _gated(rep, max_defer=1)
+    assert _break_at(st, [0, 1], 1.0) is None
+    assert _break_at(st, [0, 1, 0, 1], 1.0) == 4
+    assert rep["deferrals"] == 1
+
+
+def test_past_max_extra_tokens_the_stop_fires():
+    rep = {}
+    st = _gated(rep, max_extra=2)
+    assert _break_at(st, [0, 1], 1.0) is None          # first decline at 2
+    assert _break_at(st, [0, 1, 0, 1], 1.0) == 4       # 2 tokens on: fires
+    assert rep["deferrals"] == 1
+
+
+def test_with_no_gate_the_report_and_the_stop_are_as_before():
+    rep = {}
+    st = S.AutoStop(Tok(), reasoning=True, threshold=0.9, report=rep)
+    st.feed(2, mx.array(0.95), None, mx.array(5.0))
+    assert _forced(_call(st, [0, 1])) == 4
+    assert "deferrals" not in rep and "risk_checks" not in rep

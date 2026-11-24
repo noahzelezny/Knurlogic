@@ -1033,12 +1033,15 @@ class MTPBatch:
             return
         probe = probe_store.ACTIVE["probe"]
         sc = tap.score(probe, pos) if probe is not None else None
+        rk = (tap.risk(probe.risk, pos)
+              if probe is not None and probe.risk is not None else None)
         st = (tap.states(pos) if any(s.keep_states for _, s in rows)
               else None)
         for i, s in rows:
             s.feed(len(self.emitted[i]) + ahead,
                    None if sc is None else sc[i],
-                   None if st is None else st[i])
+                   None if st is None else st[i],
+                   None if rk is None else rk[i])
 
     def _plain_step(self, then: mx.array | None = None) -> list[RowStep]:
         """One stock decode step: every row commits t1 and samples the next.

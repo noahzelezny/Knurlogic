@@ -1096,22 +1096,25 @@ class Scheduler(MemoryGuard, PromptCacheCommands):
 
     def _auto_stop(self, job: Job, tok, initial: str):
         """The AutoStop Thinking: auto asked for (engine/probe/stop). On a
-        split the layer it reads may be on another rank and every rank
-        must stop alike: not wired yet, so the stop never fires there and
-        the report says why."""
+        pipeline split it fires on rank 0, the rank that samples, when the
+        probe's layer is one of its own (probe/binding); on a tensor split,
+        where every rank samples and would have to stop alike, it never
+        fires. Where it cannot, the report says why."""
         from knurlogic.engine.probe import store
         from knurlogic.engine.probe.stop import AutoStop
         a = job.auto or {}
         probe = store.ACTIVE["probe"]
         threshold = a.get("threshold") or (probe.threshold if probe else None)
         report = a.get("report")
-        if self.tensor is not None or getattr(self.host, "shard", None):
+        if self.tensor is not None:
             threshold = None
             if report is not None:
-                report["why"] = "a split model: the stop runs on one Mac only"
+                report["why"] = ("a tensor split: the stop runs on one Mac "
+                                 "or a pipeline split")
         stop = AutoStop(tok, reasoning=initial == "reasoning",
                         threshold=threshold, report=report,
-                        keep_states=bool(a.get("keep_states")))
+                        keep_states=bool(a.get("keep_states")),
+                        risk=probe.risk if probe is not None else None)
         a["stop"] = stop
         return stop
 

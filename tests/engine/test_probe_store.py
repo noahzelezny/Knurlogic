@@ -75,3 +75,25 @@ def test_this_machines_own_fit_wins_over_the_shipped_one(tmp_path,
                            threshold=0.97))
     assert store.find(base) == store.path_of(base)
     assert store.load(base).threshold == 0.97
+
+
+def test_a_runaway_gate_reads_back_as_saved(tmp_path, monkeypatch):
+    monkeypatch.setenv("KNURLOGIC_HOME", str(tmp_path))
+    r = store.Risk(layer=1, w=np.arange(8, dtype=np.float32), b=-2.0,
+                   threshold=-1.5, max_defer=3, max_extra=512)
+    p = store.Probe(base="toy-4x8-100", layer=2, mean=np.zeros(8),
+                    scale=np.ones(8), w=np.ones(8), b=0.0, risk=r)
+    store.save(p)
+    q = store.load(p.base)
+    assert q is not None and q.risk is not None
+    assert (q.risk.layer, q.risk.b, q.risk.threshold, q.risk.max_defer,
+            q.risk.max_extra) == (1, -2.0, -1.5, 3, 512)
+    assert np.array_equal(q.risk.w, r.w)
+
+
+def test_the_glm_probe_ships_its_runaway_gate(tmp_path, monkeypatch):
+    monkeypatch.setenv("KNURLOGIC_HOME", str(tmp_path))   # no own fit
+    q = store.load("glm5_next_text-45x4096-154880")
+    assert q is not None and q.risk is not None
+    assert q.risk.layer == 20 and q.risk.w.shape == (4096,)
+    assert q.risk.threshold == -1.603

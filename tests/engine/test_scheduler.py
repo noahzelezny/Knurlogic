@@ -1103,10 +1103,13 @@ def test_a_running_prefill_reports_progress_logs_and_sees_a_cancel(caplog):
     assert hook(9, 4096, 4096) is True
 
 
-def test_auto_stops_on_one_mac_and_never_on_a_split(monkeypatch):
-    """Thinking: auto's stop takes the probe's threshold; on a split the
-    layer may be on another rank and every rank must stop alike, so it
-    never fires there and the report says why."""
+def test_auto_stops_on_one_mac_and_a_pipeline_never_on_a_tensor_split(
+        monkeypatch):
+    """Thinking: auto's stop takes the probe's threshold, on one Mac and
+    on a pipeline's rank 0 (the probe is bound there only when its layer
+    is rank 0's: probe/binding); on a tensor split every rank samples and
+    would have to stop alike, so it never fires there and the report says
+    why."""
     import types
 
     import numpy as np
@@ -1125,7 +1128,7 @@ def test_auto_stops_on_one_mac_and_never_on_a_split(monkeypatch):
                         w=np.zeros(1), b=0.0, threshold=0.93)
     monkeypatch.setitem(store.ACTIVE, "probe", probe)
     for tensor, shard, want in ((None, None, 0.93), (object(), None, None),
-                                (None, object(), None)):
+                                (None, object(), 0.93)):
         me = types.SimpleNamespace(tensor=tensor,
                                    host=types.SimpleNamespace(shard=shard))
         job = Job(request=None, args=None, auto={"report": {}})

@@ -64,3 +64,26 @@ def test_the_score_is_the_probe_on_the_state():
 
 def test_onboarding_reads_between_half_and_two_thirds_depth():
     assert default_layers(64) == [32, 38, 42]
+
+
+def test_a_pipeline_stage_is_tapped_by_the_whole_models_index():
+    """A stage holding the whole model's layers [2, 4) (split/pipeline):
+    the probe's layer 3 is the stage's second."""
+    m = Model()
+    m.model.layers = m.model.layers[2:]
+    tap = Tap(m, [3], offset=2)
+    m(mx.zeros((1, 1, 5)))
+    assert np.allclose(np.array(tap.at(3, 0)), 2 + 3)
+    tap.remove()
+
+
+def test_the_runaway_logit_averages_the_residual_streams():
+    m = Model()
+    tap = Tap(m, [1])
+    r = store.Risk(layer=1, w=np.full(5, 0.5, np.float32), b=-1.0,
+                   threshold=0.0)
+    x = mx.zeros((1, 2, 4, 5)) + mx.arange(4).reshape(1, 1, 4, 1)  # 4 streams
+    m(x)
+    # streams 0..3 plus layers 0, 1 -> mean 1.5 + 1 = 2.5; 5 * 0.5 * 2.5 - 1
+    assert np.allclose(np.array(tap.risk(r, -1)), [5.25])
+    tap.remove()

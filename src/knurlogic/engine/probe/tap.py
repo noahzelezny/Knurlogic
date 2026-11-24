@@ -23,18 +23,22 @@ from . import store
 
 
 class Tap:
-    """Hooks on `layers` of `model`; `latest[i]` is layer i's last output."""
+    """Hooks on `layers` of `model`; `latest[i]` is layer i's last output.
+    `offset`: the whole model's index of the first layer `model` holds (a
+    pipeline stage's run_start); `layers` are the whole model's indices."""
 
-    def __init__(self, model, layers: list[int]):
+    def __init__(self, model, layers: list[int], offset: int = 0):
         found = list(trunk.core_of(model).layers)
         self.depth = len(found)
         self.layers = sorted(set(layers))
-        self._index = {id(found[i]): i for i in self.layers}
+        self._index = {id(found[i - offset]): i for i in self.layers}
         self.latest: dict[int, mx.array] = {}
         self._classes: dict[type, Callable[..., Any]] = {}
         #: the probe whose arrays are on the device: (probe, mean, scale, w)
         self._bound: tuple = (None,)
-        for cls in {type(found[i]) for i in self.layers}:
+        #: the runaway gate whose weights are on the device: (risk, w)
+        self._risk: tuple = (None,)
+        for cls in {type(found[i - offset]) for i in self.layers}:
             inner = cls.__call__
             self._classes[cls] = inner
             cls.__call__ = self._hooked(inner)  # type: ignore[method-assign]
@@ -77,6 +81,19 @@ class Tap:
                            mx.array(probe.w))
         _, mean, scale, w = self._bound
         return mx.sigmoid(((h - mean) / scale) @ w + probe.b)
+
+    def risk(self, risk: store.Risk, pos: int) -> mx.array | None:
+        """[B] runaway logits at input position `pos`, lazy: the layer's
+        residual streams averaged (one stream: itself), as it was fitted."""
+        y = self.latest.get(risk.layer)
+        if y is None:
+            return None
+        h = y[:, pos].astype(mx.float32)
+        if h.ndim > 2:
+            h = h.mean(axis=1)
+        if self._risk[0] is not risk:
+            self._risk = (risk, mx.array(risk.w))
+        return h @ self._risk[1] + risk.b
 
     def remove(self) -> None:
         for cls, inner in self._classes.items():

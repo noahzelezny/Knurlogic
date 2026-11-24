@@ -523,9 +523,18 @@ model's Thinking default.
   GLM at max, where no threshold kept the answers. Here "matches" is an
   integer compare; prose and agent turns need another compare.
 
+**On a split** (2026-11-15): a pipeline split stops on rank 0, which
+holds the last layers and is the only rank that samples (the followers
+take its tokens), when the probe's layer is one of rank 0's
+(probe/binding). GLM-5.3-Flash VQ-2.7 over a 128 GB and a 96 GB Mac puts
+layers 21-44 on rank 0, and its probe reads layer 22.
+
 **Not yet:**
-- a split model: the layer may sit on another rank and every rank must
-  stop alike, so auto serves the top level unstopped there and says why;
+- a pipeline split whose probe layer sits on a follower: `carry`
+  (split/pipeline) brings named layers' outputs to rank 0 the way DSpark's
+  head reads them; auto serves the top level unstopped there and says why;
+- a tensor split: every rank samples and would have to stop alike;
+- onboarding (learning a probe) on a split: it reads several layers;
 - DSpark block drafting (DeepSeek V4): its K-wide verify commits a
   varying run; only its plain steps are read so far;
 - a soft nudge instead of the hard stop (raise think-end's logit at a
@@ -536,6 +545,31 @@ model's Thinking default.
 - learning from served traffic: onboarding learns from the problem set,
   whose answers can be checked; a label for free-form answers (agent
   turns, prose) is still the open question above.
+
+## The runaway gate (2026-11-18)
+
+On GLM-5.3-Flash about 8 % of auto-stopped answers kept deliberating in the
+visible answer to the length cap (VQ Lab, F241; Noah, 2026-11-18: build it,
+for GLM's auto stop, no setting of its own, the goal being a stop that is
+meaningfully reliable). A second linear reader on layer 20, the residual
+streams averaged at the stop's last token, separates them: AUC 0.70 on 180
+held-out seed resamples, 0.688 within a prompt (labels shuffled within the
+prompt: 0.498 +- 0.070, p = 0.006). It reads at chance 64+ tokens before
+the stop, so it is read only where the stop is about to fire.
+
+When the confidence probe says stop and the gate's logit is at or over
+-1.603, the stop waits for the next break: at most 2 times, and not past
+1024 tokens after the first decline; then it stops as before. On held-out
+data that threshold defers about 20 % of stops and catches about 41 % of
+the runaways. It ships in GLM's probe file (`risk_*` keys; `store.Risk`),
+so it is on wherever that probe is and nowhere else. Every check is in
+`usage.knurlogic.thinking.auto`: `risk_threshold`, `deferrals`, and
+`risk_checks` [{at_token, logit, deferred}]. On a pipeline split whose
+rank 0 does not hold layer 20 (GLM over two Macs: rank 0 holds [21, 45))
+the gate is off and the stop is as before.
+
+Not yet proven in serving: VQ Lab's paired reruns (same seeds, gate on
+against gate off) decide whether it stays.
 
 ## Open
 
