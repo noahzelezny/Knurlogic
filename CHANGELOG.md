@@ -29,6 +29,8 @@
 
 ### Page
 
+* Clicking "Update available" now says "Command copied", so it is clear
+  that the upgrade command went to the clipboard.
 * The page's prompt-cache routes (list, save, drop, pin, park) accept the
   callers its load routes accept: loopback, Thunderbolt or a --peer
   address, and never a web page (Origin).

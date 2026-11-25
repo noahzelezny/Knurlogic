@@ -12,7 +12,7 @@ async function checkRelease(){
   a.title=`knurlogic ${d.latest} is out (this is ${d.current}). `
     +`Click to copy: ${d.command} -- then restart knurlogic ui`;
   a.onclick=async()=>{
-    try{ await navigator.clipboard.writeText(d.command); a.textContent='Copied' }
+    try{ await navigator.clipboard.writeText(d.command); a.textContent='Command copied' }
     catch(e){ a.textContent=d.command }
     setTimeout(()=>{ a.textContent='Update available' },2000);
   };
