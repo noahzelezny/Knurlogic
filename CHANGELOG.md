@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Drafting
+
+* Qwen3.5 / 3.6 MoE trunks (`qwen3_5`, `qwen3_5_moe`) serve a DSpark block
+  drafter: with `dspark_block_size` in the config and
+  `mtp-head-dspark.safetensors` beside the weights, a step drafts a block
+  and verifies it in one forward. The sidecar is trained by VQ Lab; a
+  sidecar that disagrees with the config is refused with both sides named.
+
 ### Chat
 
 * `continue_final_message` continues the last assistant message instead of

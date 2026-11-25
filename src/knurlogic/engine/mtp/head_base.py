@@ -11,6 +11,10 @@ its own wiring.
                   the rest), some layers kept full precision
   PackedSidecar   a head whose sidecar's recipe is read off the packed tensors
                   (deepseek_v4's one-token head and DSpark): bind, load, save
+  BlockHead       a PackedSidecar block drafter (DSpark: deepseek_v4's and
+                  qwen3_5's): stages under `mtp.<i>.`, the last stage's
+                  Markov term and confidence score, and the greedy draft
+                  over the head's own `block(t, cache)`
 
 The sidecar file formats and their metadata keys (`vqlab_mtp`, written by
 `vqlab mtp-pack` too) are persisted data: nothing here changes them.
@@ -26,6 +30,7 @@ from mlx import nn
 from mlx.utils import tree_flatten, tree_unflatten
 
 from knurlogic.engine.model import packed, weight_files
+from knurlogic.engine.model.trunk import text_model
 
 #: the sidecar metadata key holding a graft head's recipe (VQ Lab's name)
 RECIPE_KEY = "vqlab_mtp"
@@ -290,3 +295,106 @@ class PackedSidecar(ABC):
     def from_sidecar(cls, model, arch, path):
         """A head for `model` filled from the sidecar at `path`."""
         return cls(model, arch).load_weights(weight_files.load(path))
+
+
+class Markov(nn.Module):
+    """A block drafter's Markov term: the previous id's rank-R embedding
+    (`markov_w1`) projected back to the vocabulary (`markov_w2`)."""
+
+    def __init__(self, V, R):
+        super().__init__()
+        self.markov_w1 = nn.Embedding(V, R)
+        self.markov_w2 = nn.Linear(R, V, bias=False)
+
+
+class Confidence(nn.Module):
+    """A block drafter's confidence score: one logit per drafted position."""
+
+    def __init__(self, n):
+        super().__init__()
+        self.proj = nn.Linear(n, 1, bias=False)
+
+
+class BlockHead(PackedSidecar):
+    """A block drafter (engine/mtp/block_loop.BlockBatch) held as stages
+    `m.stages`, the last one carrying `markov_head` (Markov) and
+    `confidence_head` (Confidence). The subclass gives `block_size` and
+    `block(t, cache) -> (x [B, K, D], logits [B, K, V] before the Markov
+    term)`; every sidecar key is under `mtp.`."""
+
+    block_size: int
+
+    def _bind_trunk(self, model, arch):
+        """Bind to the loaded trunk and read the block its config names
+        (`dspark_block_size`, `dspark_noise_token_id`,
+        `dspark_target_layer_ids`) -> the trunk's args. A config without a
+        block size has no block drafter."""
+        text = text_model(model)
+        core = text.model
+        args = getattr(core, "args", None) or text.args
+        if int(getattr(args, "dspark_block_size", 0) or 0) <= 0:
+            raise ValueError(f"{self.LABEL}: the config has no "
+                             "dspark_block_size; this trunk has no DSpark")
+        self.model = text
+        self.core = core
+        self.arch = arch
+        self.args = args
+        self.block_size = int(args.dspark_block_size)
+        self.noise_id = int(args.dspark_noise_token_id)
+        self.targets = [int(i) for i in args.dspark_target_layer_ids or ()]
+        return args
+
+    def block_ids(self, t):
+        """t [B], the token after the last committed position -> the
+        block's input ids [B, K]: [t, noise, ..., noise]."""
+        B = int(t.shape[0])
+        return mx.concatenate(
+            [t.reshape(B, 1).astype(mx.int32),
+             mx.full((B, self.block_size - 1), self.noise_id,
+                     dtype=mx.int32)], axis=1)
+
+    def block(self, t, cache):
+        raise NotImplementedError
+
+    def _check_keys(self, w: dict) -> None:
+        bad = [k for k in w if not k.startswith("mtp.")]
+        if bad:
+            raise ValueError(f"{self.LABEL}: {len(bad)} tensors "
+                             f"outside 'mtp.', e.g. {bad[:3]}")
+
+    def markov(self, prev):
+        """prev [B] -> (logit bias [B, V] float32, embedding [B, R])."""
+        mk = self.m.stages[-1].markov_head
+        e = mk.markov_w1(prev.astype(mx.int32))
+        w = mk.markov_w2
+        if isinstance(w, nn.QuantizedLinear):
+            return w(e).astype(mx.float32), e
+        return e.astype(mx.float32) @ w.weight.astype(mx.float32).T, e
+
+    def confidence(self, x, embeds):
+        """x [B, K, D], embeds [B, K, R] -> [B, K] float32."""
+        proj = self.m.stages[-1].confidence_head.proj
+        z = mx.concatenate([x, embeds.astype(x.dtype)], axis=-1)
+        if isinstance(proj, nn.QuantizedLinear):
+            return proj(z).astype(mx.float32).squeeze(-1)
+        return (z.astype(mx.float32)
+                @ proj.weight.astype(mx.float32).T).squeeze(-1)
+
+    def draft(self, t, cache, pick=None):
+        """-> (ids [B, K + 1] with t first, logits [B, K, V] float32 with
+        the Markov term, confidence [B, K]). `pick(k, logits_k) -> [B]`
+        chooses each draft (argmax by default): the Markov term chains the
+        block's drafts one by one."""
+        x, base = self.block(t, cache)
+        prev = t.astype(mx.int32)
+        ids, rows, embeds = [prev], [], []
+        for k in range(self.block_size):
+            bias, e = self.markov(prev)
+            row = base[:, k].astype(mx.float32) + bias
+            prev = (mx.argmax(row, axis=-1) if pick is None
+                    else pick(k, row)).astype(mx.int32)
+            ids.append(prev)
+            rows.append(row)
+            embeds.append(e)
+        return (mx.stack(ids, axis=1), mx.stack(rows, axis=1),
+                self.confidence(x, mx.stack(embeds, axis=1)))

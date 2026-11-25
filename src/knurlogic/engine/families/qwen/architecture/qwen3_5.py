@@ -217,6 +217,17 @@ class TextModelArgs(BaseModelArgs):
     # full_attention_interval only derives them when it has not
     layer_types: Optional[List[str]] = None
 
+    # knurlogic vendored edit 12: the DSpark block drafter's config keys
+    # (docs/design/qwen-dspark.md), read by heads/qwen3_5_dspark.py; the
+    # trunk reads none of them. dspark_block_size 0: no DSpark.
+    dspark_block_size: int = 0
+    dspark_target_layer_ids: Optional[List[int]] = None
+    dspark_markov_rank: int = 0
+    dspark_noise_token_id: int = 0
+    dspark_window: int = 0
+    dspark_num_stages: int = 0
+    dspark_target_norm: Optional[Union[bool, str]] = None
+
     # MoE fields (optional, for Qwen3_5MoeForConditionalGeneration)
     num_experts: int = 0
     num_experts_per_tok: int = 0

@@ -1,10 +1,15 @@
 # DSpark block drafting on qwen3_5_moe
 
-Status: spec pinned 2026-11-21 (Noah: go). VQ Lab trains the drafter
-to this file; amend it here, not in messages. Order: (1) the recording
-GDN cache and (2) the Qwen DSpark head and its wiring, side by side
-(Noah, 2026-11-22: (2) need not wait; until (1) lands a reject replays,
-so tok/s is a lower bound), then (3) the measurement.
+Status: the drafter (2) is built; the recording GDN cache (1) is not.
+Measured on the 35B (3) 2026-11-24, 12 held-out agent requests, decode
+only, M3 Ultra: plain 50.9 tok/s, the MTP head 62.3, DSpark (step 581)
+50.1 as served (it almost never drafted) and 13.4 verifying all 8, at
+1.07 accepted per step. Drafter training on the 35B stopped there
+(Noah); the 397B is untried. A verify wider than 4 costs about 5-7x in
+this trunk's attention (MLX 0.32.3, bare SDPA at 16 q / 2 kv heads: 0.56
+ms at 4, 2.89 at 5, 22k keys), and the draft itself takes 12 ms against
+the MTP head's 1.6. VQ Lab trains the drafter to this file; amend it
+here, not in messages.
 
 ## Why
 
@@ -70,12 +75,20 @@ config):
 | `dspark_markov_rank` | 256 | as DeepSeek |
 | `dspark_window` | 128 / 1024 / 4096 (VQ Lab trains each) | committed positions each stage attends to; DeepSeek uses its trunk's sliding_window, Qwen has none, so it is a key (published Qwen DSpark heads: 4096) |
 | `dspark_num_stages` | 2 (any N >= 1) | stage 0 holds main_proj/main_norm, the last holds norm + markov + confidence, middle stages only the trunk-shaped layer |
-| `dspark_target_norm` | absent (off) or true | when on, `mtp.0.target_norms.<i>.weight` [D], a plain RMSNorm gain (trunk rms_norm_eps, no +1), on target i's output before the concat |
+| `dspark_target_norm` | absent or false (off), or true (the JSON bool, or the string "true"); anything else is refused | when on, `mtp.0.target_norms.<i>.weight` [D], a plain RMSNorm gain (trunk rms_norm_eps, no +1), on target i's output before the concat |
 | `dspark_noise_token_id` | 248319 | the last padded id: decodes to '', not special (tokenizer has 248077) |
 
-The sidecar `dspark-head.safetensors` sits beside the trunk, outside its
-index. `dspark_num_stages` stages (default 2), keys under `mtp.<stage>.`
-in the trunk's layer names; each stage is a full-attention layer in the
+The sidecar `mtp-head-dspark.safetensors` sits beside the trunk, outside
+its index (the name every head's discovery reads,
+`mtp-head*.safetensors`; it was `dspark-head.safetensors` until
+2026-11-24, which discovery never saw). The head is
+`families/qwen/heads/qwen3_5_dspark.py:QwenDSparkHead`, chosen by the
+family's `block` manifest entry; the stage MLP's width is read off the
+sidecar. The config is the only source of the target layers;
+`dspark_target_layer_ids` in the sidecar's metadata only checks it (a
+mismatch is refused), and a sidecar with a packed main_proj must carry
+it. `dspark_num_stages` stages (default 2), keys under `mtp.<stage>.` in
+the trunk's layer names; each stage is a full-attention layer in the
 trunk's attention shape (16 q / 2 kv heads, head_dim 256) with a dense
 SwiGLU (intermediate 4096); a middle stage holds only that layer:
 

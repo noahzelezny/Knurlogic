@@ -15,8 +15,9 @@
                                also the same split with no head anywhere
     mtp <always> tensor qwen4_exp
                                the same on the tiny qwen4_exp and its head
-    dspark <split> <counts> <seeded> <engine>
-                               the tiny DeepSeek-V4 DSpark checkpoint, rank
+    dspark <split> <counts> <seeded> <engine> <family>
+                               the tiny DeepSeek-V4 DSpark checkpoint (or,
+                               `family` qwen, the tiny qwen3_5_moe one), rank
                                0 alone holding the block head (drafts partly
                                right: _guess), split by layer runs `counts`
                                (pipeline) or sharded (tensor); rank 0 also
@@ -560,8 +561,18 @@ def margins(model, prompts, outs, samp):
     return out
 
 
+def _dspark_qwen(tmp):
+    """The tiny qwen3_5_moe DSpark of tests/engine/test_qwen3_5_dspark.py
+    (float32, blocks of 4, its head reading layers 1 and 3's outputs, a
+    random sidecar written under `tmp`) -> what dspark() takes from a
+    family: (prompts, load, bind, guess, K)."""
+    import test_qwen3_5_dspark as Q
+    return (Q.PROMPTS["three-rows"], lambda: (Q._model(), None),
+            lambda model, head: head or Q._head(model, tmp)[0], Q._guess, Q.K)
+
+
 def dspark(link, out_path, split_kind="pipeline", counts="1,3", seeded="",
-           engine=""):
+           engine="", family=""):
     import mlx.core as mx
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..",
                                     "engine"))
@@ -596,6 +607,11 @@ def dspark(link, out_path, split_kind="pipeline", counts="1,3", seeded="",
         if head is None:
             head, _ = D._head(model)
         return head
+    guess, K = D._guess, G.K
+    if family == "qwen":
+        from pathlib import Path
+        prompts, load, bind, guess, K = _dspark_qwen(
+            Path(out_path).parent / f"qwen-{link.rank}")
 
     def record(head, sink):
         """Keep every main hidden state the head takes (the target layers'
@@ -656,7 +672,7 @@ def dspark(link, out_path, split_kind="pipeline", counts="1,3", seeded="",
             rec.on, recs["whole"] = False, rec.take()
         margin = margins(model, prompts, whole, samp)
         head = bind(model, head)
-        D._guess(head, [p + o for p, o in zip(prompts, whole)])
+        guess(head, [p + o for p, o in zip(prompts, whole)])
         record(head, seen_whole)
         whole_draft = drive(MTPBatchGenerator(model, head,
                                               prefill_step_size=4))
@@ -684,11 +700,14 @@ def dspark(link, out_path, split_kind="pipeline", counts="1,3", seeded="",
     cut(model)
     if link.rank == 0:
         head = bind(model, head)
-        D._guess(head, [p + o for p, o in zip(prompts, whole)])
+        guess(head, [p + o for p, o in zip(prompts, whole)])
         record(head, seen_split)
     else:
         head = None
-    K, outs = G.K, list(model.args.dspark_target_layer_ids)
+    from knurlogic.engine.model.trunk import text_model
+    text = text_model(model)
+    outs = list((getattr(text.model, "args", None)
+                 or text.args).dspark_target_layer_ids)
     if engine:
         return _dspark_engine(link, out_path, model, head, prompts, samp,
                               max_tokens, split_kind, K, outs, load,

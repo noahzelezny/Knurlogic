@@ -27,6 +27,9 @@ from knurlogic.machine.units import GIB
 #: What `vqlab mtp-pack` names its sidecar. Other names are read too -- the
 #: glob is the contract, this is only the default.
 SIDECAR_GLOB = MTP_HEAD_GLOB
+#: the top-level prefixes of a sidecar whose every key is under `mtp.`: more
+#: than one family's heads (deepseek_v4's two, qwen3_5's DSpark)
+BLOCK_LAYOUT = frozenset({"mtp"})
 
 def head_layouts() -> list:
     """(top-level tensor prefixes, head name) per head the family manifests
@@ -63,8 +66,15 @@ class Head:
         The layout is the stronger channel of the two: metadata is a string
         someone wrote, the tree is what the head IS. It is the fallback only
         because the metadata is cheaper to trust when present and matching.
+        One layout is shared: every key under `mtp.` (BLOCK_LAYOUT) is
+        deepseek_v4's heads AND qwen3_5's DSpark, so there the metadata
+        decides when it names a family (VQ Lab's trainer and dspark_pack
+        both write one); a sidecar that names none reads as the layout's
+        first owner, deepseek_v4, whose one-token head predates the field.
         """
         declared = self.recipe.get("family")
+        if declared and set(self.prefixes) == BLOCK_LAYOUT:
+            return declared
         for keys, fam in head_layouts():
             if keys <= set(self.prefixes):
                 return fam

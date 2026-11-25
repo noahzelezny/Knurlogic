@@ -12,8 +12,9 @@ Nothing in this package names an architecture. A `FamilySpec` says:
   draft_cache      the attribute that builds the head's own KV cache.
   cache_semantics  "reassign" or "copy" (caches.py); new families start at
                    "copy" until `caches.check_snapshot_semantics` passes.
-  block            a block drafter the family also ships (deepseek_v4's
-                   DSpark): {"head", "sidecar_name", "config"}. Chosen
+  block            a block drafter the family also ships (DSpark:
+                   deepseek_v4's, qwen3_5's): {"head", "sidecar_name",
+                   "config"}. Chosen
                    when the model's config field `config` is > 0 and the
                    sidecar is `sidecar_name`; the head names its own
                    capture points and cache (block_loop.BlockBatch).

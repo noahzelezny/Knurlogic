@@ -375,9 +375,7 @@ def test_a_drafting_heads_cache_rides_in_the_entry(tmp_path):
     beside a trunk cache."""
     from mlx_lm.models.cache import KVCache
 
-    from knurlogic.engine.families.deepseek.heads.deepseek_v4_dspark import (
-        DSparkCache,
-    )
+    from knurlogic.engine.mtp.block_cache import DSparkCache
     t = KVCache()
     k = mx.random.normal((1, 2, 6, 32))
     t.update_and_fetch(k, k)
@@ -389,3 +387,20 @@ def test_a_drafting_heads_cache_rides_in_the_entry(tmp_path):
     assert type(h2) is DSparkCache and h2.lengths == [6] and h2.window == 4
     assert all(mx.array_equal(a, b) for a, b in zip(h.keys, h2.keys))
     assert mx.array_equal(t.state[0], t2.state[0]) and t2.offset == 6
+
+
+def test_a_head_cache_stored_under_its_old_module_path_still_loads():
+    """DSparkCache moved from the DeepSeek head's module to
+    engine/mtp/block_cache; an entry written before names the old path,
+    which still resolves to the one class."""
+    from knurlogic.engine.mtp.block_cache import DSparkCache
+    h = DSparkCache(2, 4)
+    h.append([mx.random.normal((1, 6, 16)), mx.random.normal((1, 6, 16))], 6)
+    arrays: dict = {}
+    node = D._encode(h, arrays, set())
+    assert node["c"] == "knurlogic.engine.mtp.block_cache:DSparkCache"
+    node["c"] = ("knurlogic.engine.families.deepseek.heads."
+                 "deepseek_v4_dspark:DSparkCache")
+    old = D._decode(node, arrays)
+    assert type(old) is DSparkCache and old.lengths == [6]
+    assert all(mx.array_equal(a, b) for a, b in zip(h.keys, old.keys))

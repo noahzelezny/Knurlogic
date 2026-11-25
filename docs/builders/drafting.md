@@ -17,7 +17,7 @@ split model: [tensor-mtp](../design/tensor-mtp.md).
 | `registry.py` | `FamilySpec` (head, capture, draft_cache, cache_semantics, block), `register`, `resolve`, `load_head`; built from the manifests' `head` entries |
 | `batch_generator.py` | `MTPBatchGenerator`: mlx-lm's `BatchGenerator` backed by `MTPBatch`, the engine with or without a head; `PrefillCancelled` |
 | `batch_loop.py` | `MTPBatch`: draft one token, verify in a 2-token trunk forward, for B rows; `admit`; per-row regime chosen by measured cost (`KNURLOGIC_MTP_DYNAMIC`) |
-| `block_loop.py` | `BlockBatch`: a head that drafts K tokens in one pass (DeepSeek-V4's DSpark), verified in one K+1-wide forward |
+| `block_loop.py` | `BlockBatch`: a head that drafts K tokens in one pass (DSpark: DeepSeek-V4's, qwen3_5's), verified in one K+1-wide forward |
 | `caches.py` | snapshot and rollback for a speculative step: `snapshot`, `restore`, `rollback`, `release`, `check_snapshot_semantics` |
 | `capture.py` | capture the pre-lm_head activation (`capture_input`) |
 | `sampling.py` | the same distribution mlx-lm samples from, exact rejection sampling (`rejection_correct`), `NonFiniteLogits` |

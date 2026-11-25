@@ -1,10 +1,11 @@
 """Qwen: Qwen3.5 / Qwen3.8 (qwen3_5), the MoE wrapper that is the 397B and
 the 35B-A3B (qwen3_5_moe, subclasses qwen3_5), and Qwen3.8-Flash-Next
-(qwen4_exp). One vision tower for all three; two MTP heads.
+(qwen4_exp). One vision tower for all three; two MTP heads and qwen3_5's
+DSpark block drafter.
 
   architecture/      the vendored model code (NOTICE).
   templates/         thinking_moves.json: Qwen3.8's level text, after the conversation.
-  heads/             its two MTP heads.
+  heads/             its two MTP heads and the DSpark block drafter.
   vision/            the vision tower all three share.
   kvcache.py         qwen4_exp's attention cache, K/V stored quantized.
   pipeline_stage.py  its trunks as a pipeline stage.
@@ -64,7 +65,16 @@ _QWEN35_HEAD = dict(
     cache_semantics="reassign",
     # a sidecar's top-level tensor prefixes: how a head is recognised when
     # its metadata does not say (measured from the sidecars on disk)
-    layout=("block", "fc", "norm_e", "norm_h", "norm_out"))
+    layout=("block", "fc", "norm_e", "norm_h", "norm_out"),
+    # the DSpark block drafter VQ Lab trains (docs/design/qwen-dspark.md):
+    # chosen when the config has dspark_block_size and the sidecar is there,
+    # drafted by engine/mtp/block_loop from the outputs of
+    # dspark_target_layer_ids
+    block={
+        "head": "knurlogic.engine.families.qwen.heads."
+                "qwen3_5_dspark:QwenDSparkHead",
+        "sidecar_name": "mtp-head-dspark.safetensors",
+        "config": "dspark_block_size"})
 
 # KV precision: the full-attention layers are mlx-lm's plain KVCache, which
 # engine/kvquant.py stores quantized; the GatedDeltaNet layers' recurrent

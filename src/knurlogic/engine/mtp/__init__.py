@@ -20,6 +20,7 @@ nothing else runs. Design: docs/design/drafting.md.
   batch_generator.py  the batch engine, drafting with an MTP head
   batch_loop.py       one-token drafting over a batch
   block_loop.py       K-token block drafting over a batch (DSpark)
+  block_cache.py      a block drafter's window of committed context
   caches.py           snapshot and rollback for a speculative step
   capture.py          per-family capture of the pre-lm_head activation
   sampling.py         the sampler and exact rejection sampling

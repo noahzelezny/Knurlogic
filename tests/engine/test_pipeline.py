@@ -456,6 +456,32 @@ def test_dspark_drafting_on_a_split_is_the_undrafted_engine(
     assert err < 1e-4, err
 
 
+@pytest.mark.parametrize("counts", ["2,2", "3,1"])
+@pytest.mark.parametrize("seeded", ["", "1"], ids=["greedy", "seeded"])
+def test_qwen_dspark_drafting_on_a_pipeline_is_the_undrafted_engine(
+        tmp_path, counts, seeded):
+    """The tiny qwen3_5_moe DSpark (4 layers, float32, its head reading
+    layers 1 and 3's outputs, blocks of 4 partly right), rank 0 alone
+    holding the head and the last layers: at 2,2 layer 1's output arrives
+    as the stream, at 3,1 the follower holds layer 1 and carries its
+    output; layer 3's is rank 0's final norm's input. No rounding in this
+    family's forward, so every row's tokens are the unsplit engine's
+    without a head exactly, greedy and seeded; every rank made the same
+    broadcasts; and the head took the unsplit engine's main hidden states
+    (the drafts are steered, so the tokens alone would not show a wrong
+    capture)."""
+    d = _ring(tmp_path, "dspark", "pipeline", counts, seeded, "", "qwen")
+    assert d["whole_draft"] == d["whole"] == d["split"]
+    (b0, b1, b2, ba), follower = d["calls"]
+    assert follower == [b0, b1, b2, ba]
+    assert b0 == ba == 3
+    assert 0 < b2 == b1
+    assert d["accepted"] > 0 and d["drafted"] > 0
+    n_whole, n_split, err = d["hidden"]
+    assert n_whole == n_split > 0
+    assert err < 1e-4, err
+
+
 @pytest.mark.parametrize("split,counts", [("pipeline", "1,3"),
                                           ("tensor", "")])
 def test_dspark_on_a_split_through_the_serving_path(tmp_path, monkeypatch,

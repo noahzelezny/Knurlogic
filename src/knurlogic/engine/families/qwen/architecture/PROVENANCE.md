@@ -224,3 +224,13 @@ the MoE router's expert top-k wrap their `argpartition` indices in
 unchanged; without it any backward pass (VQ Lab's distill training) fails
 with `[gather_axis] Cannot calculate VJP with respect to indices`
 (tests/engine/test_qwen4_exp_grad.py).
+
+## Vendored edit 12 (DSpark, 2026-11-24; qwen3_5.py)
+
+**The block drafter's config keys.** `TextModelArgs` gains
+`dspark_block_size`, `dspark_target_layer_ids`, `dspark_markov_rank`,
+`dspark_noise_token_id`, `dspark_window`, `dspark_num_stages` and
+`dspark_target_norm` (docs/design/qwen-dspark.md), so a config that carries
+them reaches the head that reads them (`heads/qwen3_5_dspark.py`). The trunk
+reads none of them: its numbers are unchanged, and a config without them
+loads as before (`dspark_block_size` 0 is no DSpark).

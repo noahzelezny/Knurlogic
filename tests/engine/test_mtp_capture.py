@@ -61,3 +61,16 @@ def test_a_capture_closed_in_order_restores_the_module():
         core(mx.ones((1, 5, 4)))
         assert get_a().shape[1] == 5
     assert core.norm is original
+
+
+def test_a_wrapped_layer_still_answers_for_its_own_attributes():
+    """The trunk reads plain attributes off its layers (qwen3_5's
+    make_cache reads `is_linear`): through one spy or two nested, they
+    are the wrapped layer's, and a name it does not have is still absent."""
+    from knurlogic.engine.mtp.capture import capture_input
+    core = _Core()
+    core.layers[1].is_linear = True
+    with capture_input(core, "layers.1"), capture_input(core, "layers.1"):
+        assert core.layers[1].is_linear is True
+        assert not hasattr(core.layers[1], "no_such_attribute")
+    assert core.layers[1].is_linear is True

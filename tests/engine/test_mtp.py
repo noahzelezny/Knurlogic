@@ -110,6 +110,25 @@ def test_family_comes_from_the_module_tree_not_only_the_label(tmp_path):
     assert mtp.find_head(e).family == "glm5_next"
 
 
+def test_a_sidecar_wholly_under_mtp_takes_its_family_from_the_metadata(
+        tmp_path):
+    """Every key under `mtp.` is deepseek_v4's heads and qwen3_5's DSpark
+    alike, so there the recipe's family decides; a sidecar that names
+    none reads as deepseek_v4 (its one-token head predates the field)."""
+    keys = ["mtp.0.main_proj.weight", "mtp.1.norm.weight"]
+    for i, (said, want) in enumerate([
+            ({"knurlogic_mtp": json.dumps({"family": "deepseek_v4",
+                                           "kind": "dspark"})}, "deepseek_v4"),
+            ({"vqlab_mtp": json.dumps({"family": "qwen3_5_moe",
+                                       "kind": "dspark"})}, "qwen3_5_moe"),
+            ({"format": "mlx"}, "deepseek_v4")]):
+        d = tmp_path / str(i)
+        _artifact(d, {"model_type": "qwen3_5_moe"})
+        _safetensors(d / "mtp-head-dspark.safetensors", keys, said)
+        head = mtp.find_head(d)
+        assert head.family == want and want in head.describe()
+
+
 def test_no_head_and_no_declaration_says_nothing(tmp_path):
     a = _artifact(tmp_path / "m", {"model_type": "qwen3_5"})
     s = mtp.status(a)

@@ -34,6 +34,17 @@ class _Capture(nn.Module):
         super().__init__()
         self.inner = inner
 
+    def __getattr__(self, key: str):
+        """What the trunk reads off the wrapped module is still there (a
+        qwen3_5 layer's `is_linear`, read by make_cache while a block
+        head's target layers are wrapped)."""
+        try:
+            return super().__getattr__(key)
+        except AttributeError:
+            if key == "inner":
+                raise
+            return getattr(self.inner, key)
+
 
 def _spy(inner, sink):
     class _Spy(_Capture):

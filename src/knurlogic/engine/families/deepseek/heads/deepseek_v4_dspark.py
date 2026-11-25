@@ -58,8 +58,11 @@ import dataclasses
 import mlx.core as mx
 from mlx import nn
 
-from knurlogic.engine.model.trunk import text_model
-from knurlogic.engine.mtp.head_base import PackedSidecar
+# the window cache lives in the block loop's package; prompt caches stored
+# before it moved name it by THIS module's path (prompt_cache/disk.py), so
+# the name stays importable from here
+from knurlogic.engine.mtp.block_cache import DSparkCache
+from knurlogic.engine.mtp.head_base import BlockHead, Confidence, Markov
 
 from .deepseek_v4 import OWN
 
@@ -145,19 +148,6 @@ class _Attention(nn.Module):
         return self.wo_b(self._act(self._project(self, o)))
 
 
-class _Markov(nn.Module):
-    def __init__(self, V, R):
-        super().__init__()
-        self.markov_w1 = nn.Embedding(V, R)
-        self.markov_w2 = nn.Linear(R, V, bias=False)
-
-
-class _Confidence(nn.Module):
-    def __init__(self, n):
-        super().__init__()
-        self.proj = nn.Linear(n, 1, bias=False)
-
-
 class _Stage(nn.Module):
     """One DSparkBlock: a trunk-style block (hyper-connections, attention,
     MoE) whose attention is _Attention."""
@@ -182,8 +172,8 @@ class _Stage(nn.Module):
             R = args.dspark_markov_rank
             self.norm = arch.RMSNorm(D, eps=eps)
             self.hc_head = arch.HyperHead(D, args.hc_mult, eps, args.hc_eps)
-            self.markov_head = _Markov(args.vocab_size, R)
-            self.confidence_head = _Confidence(D + R)
+            self.markov_head = Markov(args.vocab_size, R)
+            self.confidence_head = Confidence(D + R)
 
     def __call__(self, h, window, mask, pos, ids):
         residual = h
@@ -205,144 +195,14 @@ class _DSpark(nn.Module):
         self.stages = stages
 
 
-class DSparkCache:
-    """The stages' windows of main kvs: per stage [B, W, head_dim], the
-    newest position last, W <= sliding_window; a row shorter than W is
-    left-padded (its first W - min(length, window) slots are masked).
-    Only committed positions ever enter it, so a speculative step never
-    rolls it back; it is not trimmable (the trunk's DeepseekV4Cache is
-    not either, so a prefix entry is reused whole or not at all)."""
-
-    def __init__(self, n_stages: int, window: int):
-        self.n_stages = n_stages
-        self.window = window
-        self.keys: list | None = None
-        #: committed positions per row
-        self.lengths: list[int] = [0]
-
-    # ---------------------------------------------------------- position
-    @property
-    def offset(self):
-        if len(self.lengths) == 1:
-            return self.lengths[0]
-        return mx.array(self.lengths)
-
-    def positions(self):
-        """The next position per row: an int when every row agrees."""
-        if len(set(self.lengths)) == 1:
-            return self.lengths[0]
-        return mx.array(self.lengths, dtype=mx.int32)
-
-    def append(self, kvs: list, S: int) -> None:
-        if self.keys is None:
-            self.keys = [kv[:, -self.window:] for kv in kvs]
-        else:
-            self.keys = [mx.concatenate([k, kv.astype(k.dtype)], axis=1)
-                         [:, -self.window:] for k, kv in zip(self.keys, kvs)]
-        self.lengths = [n + S for n in self.lengths]
-
-    def mask(self, K: int):
-        """[B, 1, 1, W + K] (True = attend) or None when every slot is a
-        row's own. The block's K keys are visible to every block query."""
-        assert self.keys is not None    # the prompt is appended first
-        W = int(self.keys[0].shape[1])
-        valid = [min(n, self.window) for n in self.lengths]
-        if all(v >= W for v in valid):
-            return None
-        j = mx.arange(W)[None, :]
-        win = j >= (W - mx.array(valid))[:, None]
-        m = mx.concatenate([win, mx.ones((len(valid), K), dtype=mx.bool_)],
-                           axis=1)
-        return m[:, None, None, :]
-
-    # ------------------------------------------------------------- batch
-    @classmethod
-    def merge(cls, caches: list) -> DSparkCache:
-        c0 = caches[0]
-        out = cls(c0.n_stages, c0.window)
-        out.lengths = [n for c in caches for n in c.lengths]
-        have = [c for c in caches if c.keys is not None]
-        if not have:
-            return out
-        W = max(int(c.keys[0].shape[1]) for c in have)
-        ref = have[0].keys
-        stacked = []
-        for s in range(c0.n_stages):
-            parts = []
-            for c in caches:
-                B = len(c.lengths)
-                if c.keys is None:
-                    parts.append(mx.zeros((B, W, ref[s].shape[-1]),
-                                          dtype=ref[s].dtype))
-                    continue
-                k = c.keys[s]
-                pad = W - int(k.shape[1])
-                if pad:
-                    k = mx.concatenate([mx.zeros((B, pad, k.shape[-1]),
-                                                 dtype=k.dtype), k], axis=1)
-                parts.append(k)
-            stacked.append(mx.concatenate(parts, axis=0))
-        out.keys = stacked
-        return out
-
-    def extend(self, other: DSparkCache) -> None:
-        m = type(self).merge([self, other])
-        self.keys, self.lengths = m.keys, m.lengths
-
-    def filter(self, keep: list) -> None:
-        self.lengths = [self.lengths[i] for i in keep]
-        if self.keys is not None:
-            idx = mx.array(keep)
-            self.keys = [k[idx] for k in self.keys]
-
-    def extract(self, i: int) -> DSparkCache:
-        out = type(self)(self.n_stages, self.window)
-        n = self.lengths[i]
-        out.lengths = [n]
-        if self.keys is not None and n:
-            v = min(n, self.window)
-            out.keys = [mx.array(k[i:i + 1, -v:]) for k in self.keys]
-        return out
-
-    # ------------------------------------------------- the cache contract
-    @property
-    def state(self):
-        return list(self.keys or [])
-
-    @property
-    def nbytes(self) -> int:
-        return sum(int(k.nbytes) for k in self.keys or [])
-
-    def is_trimmable(self) -> bool:
-        return False
-
-    def trim(self, n: int) -> int:
-        return 0
-
-    def empty(self) -> bool:
-        return self.keys is None
-
-
-class DeepseekV4DSparkHead(PackedSidecar):
+class DeepseekV4DSparkHead(BlockHead):
     """The DSpark stages bound to a loaded deepseek_v4 trunk. Drafts
     `block_size` tokens per pass (engine/mtp/block_loop.BlockBatch)."""
 
     LABEL = "deepseek_v4 DSpark"
 
     def __init__(self, model, arch):
-        text = text_model(model)
-        core = text.model
-        args = core.args
-        if int(getattr(args, "dspark_block_size", 0) or 0) <= 0:
-            raise ValueError("deepseek_v4 DSpark: the config has no "
-                             "dspark_block_size; this trunk has no DSpark")
-        self.model = text
-        self.core = core
-        self.arch = arch
-        self.args = args
-        self.block_size = int(args.dspark_block_size)
-        self.noise_id = int(args.dspark_noise_token_id)
-        self.targets = [int(i) for i in args.dspark_target_layer_ids]
+        args = self._bind_trunk(model, arch)
         self.n_stages = int(args.num_nextn_predict_layers)
         skel = dataclasses.replace(
             args, quantization=args.quantization or {"skeleton": True})
@@ -375,12 +235,6 @@ class DeepseekV4DSparkHead(PackedSidecar):
         _, i, rest = k.split(".", 2)
         return f"mtp.{i}.{self.own_names(OWN, rest, back=True)}"
 
-    def _check_keys(self, w: dict) -> None:
-        bad = [k for k in w if not k.startswith("mtp.")]
-        if bad:
-            raise ValueError(f"deepseek_v4 DSpark: {len(bad)} tensors "
-                             f"outside 'mtp.', e.g. {bad[:3]}")
-
     # -------------------------------------------------------------- draft
     def advance(self, main_h, cache: DSparkCache) -> DSparkCache:
         """Commit positions: main_h [B, S, n * D] at the cache's next
@@ -396,11 +250,8 @@ class DeepseekV4DSparkHead(PackedSidecar):
         """The block pass after the cache's last position p, with t ([B])
         the token at p+1 -> (x [B, K, D] the last stage's hc_head output,
         logits [B, K, V] before the Markov term)."""
-        K = self.block_size
-        B = int(t.shape[0])
-        ids = mx.concatenate(
-            [t.reshape(B, 1).astype(mx.int32),
-             mx.full((B, K - 1), self.noise_id, dtype=mx.int32)], axis=1)
+        ids = self.block_ids(t)
+        B, K = ids.shape
         e = self.core.embed_tokens(ids)
         h = mx.contiguous(mx.broadcast_to(
             e[:, :, None, :], (B, K, self.args.hc_mult, e.shape[-1])))
@@ -413,38 +264,3 @@ class DeepseekV4DSparkHead(PackedSidecar):
         x = last.hc_head(h)
         # float32 logits, as the reference's head (trunk edit 24)
         return x, self.arch.head_logits(self.model.lm_head, last.norm(x))
-
-    def markov(self, prev):
-        """prev [B] -> (logit bias [B, V] float32, embedding [B, R])."""
-        mk = self.m.stages[-1].markov_head
-        e = mk.markov_w1(prev.astype(mx.int32))
-        w = mk.markov_w2
-        if isinstance(w, nn.QuantizedLinear):
-            return w(e).astype(mx.float32), e
-        return e.astype(mx.float32) @ w.weight.astype(mx.float32).T, e
-
-    def confidence(self, x, embeds):
-        """x [B, K, D], embeds [B, K, R] -> [B, K] float32."""
-        proj = self.m.stages[-1].confidence_head.proj
-        z = mx.concatenate([x, embeds.astype(x.dtype)], axis=-1)
-        return (z.astype(mx.float32)
-                @ proj.weight.astype(mx.float32).T).squeeze(-1)
-
-    def draft(self, t, cache: DSparkCache, pick=None):
-        """The reference's forward_head: -> (ids [B, K + 1] with t first,
-        logits [B, K, V] float32 with the Markov term, confidence [B, K]).
-        `pick(k, logits_k) -> [B]` chooses each draft (argmax by default,
-        the reference at temperature 0)."""
-        x, base = self.block(t, cache)
-        prev = t.astype(mx.int32)
-        ids, rows, embeds = [prev], [], []
-        for k in range(self.block_size):
-            bias, e = self.markov(prev)
-            row = base[:, k].astype(mx.float32) + bias
-            prev = (mx.argmax(row, axis=-1) if pick is None
-                    else pick(k, row)).astype(mx.int32)
-            ids.append(prev)
-            rows.append(row)
-            embeds.append(e)
-        return (mx.stack(ids, axis=1), mx.stack(rows, axis=1),
-                self.confidence(x, mx.stack(embeds, axis=1)))

@@ -1,5 +1,6 @@
 """Block drafting over a batch: a head that drafts K tokens in one pass
-(deepseek_v4's DSpark, families/deepseek/heads/deepseek_v4_dspark.py),
+(DSpark: deepseek_v4's, families/deepseek/heads/deepseek_v4_dspark.py, and
+qwen3_5's, families/qwen/heads/qwen3_5_dspark.py; head_base.BlockHead),
 verified in one (K + 1)-wide trunk forward.
 
 batch_loop.MTPBatch is built on a 1-token draft, where every row advances
