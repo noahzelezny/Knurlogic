@@ -11,7 +11,10 @@ docs/design/liveness.md) and, apart from those,
 text that says which machine to update. The same status doc carries its
 `boot_id`: a new one is a restarted page process (its ranks, in their own
 session, may live on). A peer that stops answering is
-kept and shown with how long it has been gone, never dropped silently. One
+kept and shown with how long it has been gone, except a peer known only by
+Bonjour: its service is gone, so it can no longer answer, and once it has
+been gone for longer than GONE_S it is dropped -- not silently, but because
+nothing is left to hear from. One
 probe is in flight per peer. Every status request carries
 `X-Knurlogic-Peer: <id> <port>`, so the receiving page records the
 requester as an `introduced` peer, so naming a machine on one side is
@@ -424,6 +427,16 @@ class Peers:
             now = self.clock()
             for p in self._peers.values():
                 self._classify(p, now)
+            # A Bonjour-found-only peer is a ghost: once it has been gone for
+            # more than GONE_S it is dropped (its Bonjour service is gone, and
+            # a --peer or remembered entry is not kept as the gate's only
+            # reason to list it). last_seen never moves for a peer that never
+            # answered, so it clears the threshold on the first missed probe.
+            # Peer-JSON memory is left for the peers that remain.
+            for k, p in list(self._peers.items()):
+                if p.found_by == {"bonjour"} and p.state == "gone" \
+                        and now - p.last_seen > GONE_S:
+                    self._peers.pop(k)
         self._dedupe()
         self._save()
 

@@ -324,6 +324,23 @@ def test_a_silent_peer_goes_answering_stale_gone_and_comes_back(tmp_path):
     assert ps.all()[0].problem == ""
 
 
+def test_a_bonjour_found_only_peer_is_dropped_when_gone(tmp_path):
+    # A peer known ONLY by Bonjour is a ghost once its service is gone: on
+    # the first missed probe it is dropped, because it never answered and so
+    # last_seen stays 0.0 (a real answer keeps a peer; a --peer is named by
+    # hand and kept). The state model both go into is unchanged: still gone.
+    from knurlogic.cluster import peers as P
+    timeout = lambda url: (_ for _ in ()).throw(TimeoutError("timed out"))
+    ps = make(tmp_path, timeout, manual=(), persist=False)
+    ps.add("192.0.2.9", 8899, "bonjour")        # advertise then vanish
+    ps.add("198.51.100.2", 8899, "manual")      # named by hand: kept
+    ps.refresh()
+    [gone] = ps.all()
+    assert gone.key == "198.51.100.2:8899" and gone.found_by == {"manual"}
+    assert gone.state == "gone"                 # same state model as before
+    assert P.GONE_S == 20.0
+
+
 def test_a_new_boot_id_is_a_restarted_peer(tmp_path):
     ps, clock, box = live(tmp_path, {"up": True})
     ps.refresh()
