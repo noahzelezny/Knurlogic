@@ -89,7 +89,7 @@ Silence is the failure mode, so every peer has a state:
 |---|---|
 | `answering` | status heard within 6 s |
 | `stale` | silent 6..20 s: shown, no new jobs placed |
-| `gone` | silent 20 s or more (`peers.GONE_S`; shown only -- a page's silence never stops a job, docs/design/liveness.md), or never heard, with a `problem`; a remembered peer shows how long it has been gone ("asleep?") and is never dropped silently |
+| `gone` | silent 20 s or more, or never heard (`last_seen` 0.0) -- either case carries no card and no launch offer; never heard means the page only browsed it and it is not counted in N/M, while one that fell silent after answering stays remembered and in the N/M count. `problem` stays only for a stale peer (REQ 5) |
 | `version_mismatch` | protocol major differs (or none), or status schema differs; the `problem` says which machine to update |
 
 **A blocked machine learns it is blocked from its peers.** Its outbound
@@ -177,11 +177,15 @@ machine that can apply it:
 | state | meaning |
 |---|---|
 | `answering` | its status came back within 6 s (one light `GET /status.json?light=1`, open to every peer, Wi-Fi included) |
-| `stale` / `gone` | known (named, remembered or introduced) but silent for 6..20 s / 20 s or more; `problem` says what the failure looked like |
+| `stale` | known (named, remembered or introduced) but silent 6..20 s; keeps its card with a troubleshooting hint ("last heard N s ago") |
+| `gone` | silent 20 s or more, or never heard: shown NO card (see Reachability is named), though it stays remembered and in the N/M count if it ever answered |
 | `version_mismatch` | answering, with a protocol major or status schema this one does not speak |
 
-A peer that stops answering is kept and shown with how long it has been
-gone -- machines sleep -- never dropped silently.
+A peer that stops answering is dropped from the topology once it is silent:
+a `stale` peer keeps its card with its hint (machines sleep), but a `gone`
+one -- silent, or never heard -- takes no card. It is still remembered in
+`peers.json` and, if it ever answered, still in the N/M count; the card, not
+the memory, is what is withheld.
 
 **How a peer learns about this machine.** Every status request carries an
 introduction header (`X-Knurlogic-Peer: <id> <port>`); the receiving page

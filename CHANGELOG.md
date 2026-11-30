@@ -31,6 +31,12 @@
 
 * Clicking "Update available" now says "Command copied", so it is clear
   that the upgrade command went to the clipboard.
+* A machine that stopped answering -- silent for longer than its peers wait
+  before calling it gone, or one that was only ever discovered and never
+  answered a status probe -- no longer shows a card on the memory page or
+  appears as a machine you can launch on. A machine that only looks asleep
+  (answered recently, now quiet) is still shown and offered, with a hint that
+  it has not been heard from lately.
 * The page's prompt-cache routes (list, save, drop, pin, park) accept the
   callers its load routes accept: loopback, Thunderbolt or a --peer
   address, and never a web page (Origin).

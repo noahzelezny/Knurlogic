@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from knurlogic.engine.model import process_memory
 from knurlogic.interfaces import documents, spawn
+from knurlogic.interfaces.http import guard
 from knurlogic.machine import identity, status
 from knurlogic.machine.memory import footprint, wired
 from knurlogic.machine.processes import PROC_ERRORS
@@ -79,20 +80,36 @@ def status_fn(_n=0):
                              memory_fn=process_memory)]
 
     # Then every peer: a node that answers for itself is the best witness
-    # of itself.
+    # of itself. A peer that never answered has no snapshot to show and no
+    # place in the count (a machine this page only BROWSED, never heard
+    # from: not a node, just silence).
     peers = PEERS.all() if PEERS else []
     for p in peers:
         if p.state in ("answering", "version_mismatch") and p.node:
-            snaps.append({**p.node, "role": "remote", "address": p.key,
-                          "found_by": sorted(p.found_by), "state": p.state,
-                          **({"problem": p.problem} if p.problem else {})})
+            n = {**p.node, "role": "remote", "address": p.key,
+                 "found_by": sorted(p.found_by), "state": p.state,
+                 "hidden_card": False,
+                 **({"problem": p.problem} if p.problem else {})}
+        elif p.state == "gone" and not p.last_seen:
+            # Never answered: no snapshot, not a node, not counted (REQ 2).
+            continue
         else:
-            snaps.append({**status.snapshot(
-                node=p.name or p.host, role="remote", reachable=False,
-                memory_fn=lambda: {"available": False},
-                machine_fn=dict),
-                "found_by": sorted(p.found_by), "state": p.state,
-                "problem": p.problem, "address": p.key})
+            # Answered, then gone, or stale and silent: it stays so the N/M
+            # count is the machines known and its memory totals stay correct
+            # (REQ 4). A stale peer keeps its card with a troubleshooting hint
+            # (REQ 5); one gone longer than GONE_S has no fresh metrics to
+            # show, so only its card is withheld -- never the count.
+            s = status.snapshot(node=p.name or p.host, role="remote",
+                                reachable=False,
+                                memory_fn=lambda: {"available": False},
+                                machine_fn=dict)
+            # Only a stale peer carries a troubleshooting hint (REQ 5); a
+            # gone one is silent now, so its card carries no reason.
+            n = {**s, "found_by": sorted(p.found_by), "state": p.state,
+                 "problem": p.problem if p.state == "stale" else "",
+                 "hidden_card": p.state == "gone",
+                 "address": p.key}
+        snaps.append(n)
     _add_own(snaps[0])
     snap = status.aggregate(snaps)
     snap["wired"] = wired.advise(0)
@@ -240,6 +257,12 @@ def start_discovery(me: dict, host: str, port: int, reachable: bool):
                     continue
                 pid = txt.get("id", "") or PEERS.id_of_instance(
                     svc.get("name", ""))
+                # A record advertising from this machine's loopback is either
+                # us (already skipped) or a foreign machine from 127.0.0.1
+                # claiming to be another -- never probe one; a page bound to
+                # the loopback still finds peers on the real network.
+                if guard.is_loopback(svc["host"]) and pid != me["id"]:
+                    continue
                 p = PEERS.add(svc["host"], svc["port"], "bonjour", id=pid)
                 p.id = p.id or pid
                 p.name = p.name or txt.get("name", "")

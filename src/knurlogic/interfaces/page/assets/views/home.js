@@ -305,10 +305,14 @@ async function tick(){
       merged.swapped_by_runtime[k]=(merged.swapped_by_runtime[k]||0)+v;
     ramWent(merged);
   }
-  // Up to sixteen machines (the most a cluster launch joins). Up to six
-  // keep the full cards; past six every card takes the compact form the
-  // page uses beside an open chat, so sixteen fit. The rest are counted.
-  const MAXU=16, DENSE=6, shown=ns_.slice(0,MAXU), more=ns_.length-shown.length;
+  // Up to sixteen machines show (the most a cluster launch joins). Peers
+  // that went silent -- answered, then gone -- stay in the count but take
+  // no card: their metrics are stale, not a fresh reading. Up to six keep
+  // the full cards; past six every card takes the compact form the page
+  // uses beside an open chat, so sixteen fit. The rest are counted.
+  const MAXU=16, DENSE=6,
+        visible=ns_.filter(n=>n.hidden_card!==true),
+        shown=visible.slice(0,MAXU), more=visible.length-shown.length;
   const dense=shown.length>DENSE;
   $('memory').querySelector('.topo').className=
     'topo n'+Math.min(Math.max(shown.length,1),3)+(dense?' dense':'');

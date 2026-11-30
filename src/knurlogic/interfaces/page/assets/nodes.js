@@ -11,8 +11,13 @@ const NODESEL=(()=>{ try{ return new Set(JSON.parse(
   localStorage.getItem('kn.nodesel')||'[]')) }catch(e){ return new Set() } })();
 function saveNodeSel(){
   try{ localStorage.setItem('kn.nodesel', JSON.stringify([...NODESEL])) }catch(e){} }
-// the picked machines that are still in the cluster
-const selNodes=()=>LASTNODES.filter(n=>NODESEL.has(n.node));
+// the picked machines that are launch targets: still in the cluster and
+// answerable now. A node that went silent -- answered, then gone -- or that
+// was only ever discovered is not something Launch runs on (the card, the
+// N/M count and the memory totals keep it, REQ 4), so it is dropped here and
+// never sent as a `node` id.
+const selNodes=()=>
+  LASTNODES.filter(n=>NODESEL.has(n.node) && (isLocal(n) || n.state==='answering'));
 const isLocal=n=>n.role==='local'||n.role==='server';
 // What a model has to fit in: the picked machines' working sets (each under
 // its allowance) added up; with none picked, the whole cluster's -- nothing

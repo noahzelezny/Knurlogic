@@ -167,6 +167,25 @@ def test_load_refuses_what_it_cannot_send(page):
     assert page.posts == []
 
 
+def test_a_gone_peer_is_never_a_launch_target(monkeypatch):
+    """A peer that went silent is not a machine Launch can run on (REQ 2):
+    the launch backend refuses it, named, and never puts it in the machines
+    it sends. `node_infos` only admits answering peers, so a gone one is
+    refused exactly like one the page never heard answer."""
+    from knurlogic.cluster.peers import Peer
+    gone = Peer("192.0.2.50", 8765, {"bonjour"}, id="gone", name="Gone",
+                state="gone", last_seen=1000.0)
+    me = {"id": "aaaa", "name": "A"}
+    infos, why = C.machine_infos(
+        ["gone"], me=me, peers=[gone], local_info={"name": "A", "page": None})
+    assert infos == []
+    assert "is not a machine answering this page" in why and "gone" in why
+    # machine_infos returns the machines a launch may send: gone peers are
+    # never in that list, so the launch body carries no gone `node` id.
+    assert C.machine_infos(["gone"], me=me, peers=[gone],
+                           local_info={"name": "A", "page": None})[0] == []
+
+
 def test_no_page_is_an_error_that_says_to_start_it(monkeypatch):
     monkeypatch.setattr(lifecycle, "_identity_of", lambda a: ("abc", None))
     out = mcp.load(artifact="M", machines=["A", "B"], split="tensor",
