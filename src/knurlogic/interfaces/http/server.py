@@ -212,7 +212,9 @@ class App(CompactingChat):
 
     def window(self) -> int:
         """The context a request may use: the server's cap
-        (KNURLOGIC_CONTEXT_LENGTH) else the model's own window; 0 when
+        (KNURLOGIC_CONTEXT_LENGTH) else the window the model loaded with --
+        its trained window, or trained x factor under
+        KNURLOGIC_LONG_CONTEXT=yarn (the overlay the load applied); 0 when
         neither is known."""
         from knurlogic.engine.runtime.scheduler import context_cap
         cap = context_cap()
@@ -221,8 +223,15 @@ class App(CompactingChat):
         path = getattr(self.scheduler.host, "path", None)
         if not path:
             return 0
-        from knurlogic.machine.artifact import context_length
-        return context_length(path)
+        from pathlib import Path
+
+        from knurlogic.engine.model.loading import long_context_overlay
+        from knurlogic.tuning.context_window import model_window
+        try:
+            cfg = json.loads((Path(path) / "config.json").read_text())
+            return model_window({**cfg, **long_context_overlay(path)})[0]
+        except (OSError, ValueError, KeyError, TypeError):
+            return 0
 
     def count(self, messages: list, tools=None) -> int:
         """A chat prompt's length in the served model's tokens, rendered

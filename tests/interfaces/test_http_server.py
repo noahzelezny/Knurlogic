@@ -438,41 +438,30 @@ def test_models_carries_the_context_window(tmp_path):
     assert O.models_document({"id": "m"})["data"][0]["context_length"] == 0
 
 
-def test_the_served_window_reports_the_cap_not_the_config(tmp_path, monkeypatch):
-    """/v1/models, Ollama's show and the page's relay report what the
-    launch settled (KNURLOGIC_CONTEXT_LENGTH) as the served window, when it
-    is set -- an explicit cap or a factor x trained (YRN) -- else the
-    artifact's config window; the fit report is unaffected."""
+def test_window_is_the_window_the_launch_serves(tmp_path, monkeypatch):
+    """window() -- what /v1/models and Ollama's show report -- is the
+    launch's: the cap (KNURLOGIC_CONTEXT_LENGTH) when set, else trained x
+    factor under KNURLOGIC_LONG_CONTEXT=yarn, else the trained window."""
     import json
     from types import SimpleNamespace
 
     from knurlogic.interfaces.http import server as S
 
-    cap = {"cap": None}
-
-    def fake_context_cap():
-        return cap["cap"] or 0
-
-    monkeypatch.setattr("knurlogic.engine.runtime.scheduler.context_cap",
-                        fake_context_cap)
-
-    def app_with(path):
-        app = S.App.__new__(S.App)
-        app.scheduler = SimpleNamespace(host=SimpleNamespace(path=path))
-        return app
-
-    # nothing set: the served window is the artifact's config window
+    # a family whose card documents YaRN x4 over its trained 262,144
     (tmp_path / "config.json").write_text(json.dumps(
-        {"max_position_embeddings": 32768}))
-    assert app_with(str(tmp_path)).window() == 32768
-
-    # a cap below the trained window is the served window the launch chose
-    cap["cap"] = 8192
-    assert app_with(str(tmp_path)).window() == 8192
-
-    # a 4 x 262144 YRN launch settles its window in that same cap
-    cap["cap"] = 1_048_576
-    assert app_with(str(tmp_path)).window() == 1_048_576
+        {"model_type": "qwen3_5_moe", "text_config": {
+            "model_type": "qwen3_5_moe_text",
+            "max_position_embeddings": 262144,
+            "rope_parameters": {"rope_theta": 10000000, "type": "default"}}}))
+    app = S.App.__new__(S.App)
+    app.scheduler = SimpleNamespace(host=SimpleNamespace(path=str(tmp_path)))
+    monkeypatch.delenv("KNURLOGIC_CONTEXT_LENGTH", raising=False)
+    monkeypatch.delenv("KNURLOGIC_LONG_CONTEXT", raising=False)
+    assert app.window() == 262144
+    monkeypatch.setenv("KNURLOGIC_LONG_CONTEXT", "yarn")
+    assert app.window() == 4 * 262144
+    monkeypatch.setenv("KNURLOGIC_CONTEXT_LENGTH", "8192")
+    assert app.window() == 8192
 
 
 def test_models_reports_the_set_context_cap(url, monkeypatch):
@@ -485,40 +474,6 @@ def test_models_reports_the_set_context_cap(url, monkeypatch):
     with urllib.request.urlopen(u + "/v1/models") as r:
         doc = json.loads(r.read())
     assert doc["data"][0]["context_length"] == 65536
-
-
-def test_window_is_the_cap_over_the_trained_window(tmp_path, monkeypatch):
-    """"window() is one home for what the request may use: KNURLOGIC_CONTEXT_LENGTH
-    (a cap) when set, else the artifact's own window. YRN settles its trained
-    x factor into that same cap (resolve emits it as KNURLOGIC_CONTEXT_LENGTH),
-    so a yarn launch reports 4 x 262,144 here without a second resolver."""
-    import json
-    from types import SimpleNamespace
-
-    from knurlogic.interfaces.http import server as S
-
-    cap = {"cap": None}
-    monkeypatch.setattr(
-        "knurlogic.engine.runtime.scheduler.context_cap",
-        lambda: cap["cap"] or 0)
-
-    def app_with(path):
-        app = S.App.__new__(S.App)
-        app.scheduler = SimpleNamespace(host=SimpleNamespace(path=path))
-        return app
-
-    # nothing set: the served window is the artifact's config window
-    (tmp_path / "config.json").write_text(json.dumps(
-        {"max_position_embeddings": 262144}))
-    assert app_with(str(tmp_path)).window() == 262144
-
-    # an explicit cap, below the trained window, is what is served
-    cap["cap"] = 8192
-    assert app_with(str(tmp_path)).window() == 8192
-
-    # a 4 x 262144 YRN launch settles its window in that same cap
-    cap["cap"] = 1_048_576
-    assert app_with(str(tmp_path)).window() == 1_048_576
 
 
 def test_the_request_counter_does_not_lose_concurrent_increments(
