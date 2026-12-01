@@ -32,11 +32,16 @@ def recurrence(q, k, v, g, beta, state, mask=None, *, use_kernel=True,
                metal=gated_delta_kernel):
     """y [B, T, Hv, Dv] and the new state [B, Hv, Dv, Dk] for q, k
     [B, T, Hk, Dk], v [B, T, Hv, Dv], g [B, T, Hv] (or [..., Dk]), beta
-    [B, T, Hv]. `use_kernel=False` takes the ops on any back end; `metal`
-    is the family's own Metal kernel where it vendors one."""
+    [B, T, Hv]; `mask` [B, T] (or broadcastable to it): the positions that
+    update the state. `use_kernel=False` takes the ops on any back end;
+    `metal` is the family's own Metal kernel where it vendors one."""
     Dk = k.shape[-1]
     kernel = (use_kernel and mx.default_device() == mx.gpu
               and Dk >= 32 and Dk % 32 == 0)
+    if kernel and mask is not None:
+        # the kernels index mask[b * T + t]: a mask broadcast across rows
+        # ([1, T]) is one row of memory, read past its end for b > 0
+        mask = mx.contiguous(mx.broadcast_to(mask, q.shape[:2]))
     if kernel and backend.name() == "metal":
         return metal(q, k, v, g, beta, state, mask)
     if kernel and backend.name() == "cuda":

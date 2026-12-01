@@ -22,6 +22,8 @@
 * A folder with a block drafter's sidecar its config does not arm drafts
   with the one-token head beside it, and the launch banner, resolver, fit
   and binding all name that head; the fit counts only its bytes.
+* The GDN recurrence reads a mask broadcast across rows correctly (no
+  serving path passed one).
 
 ### Chat
 
