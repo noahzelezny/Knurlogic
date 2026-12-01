@@ -54,6 +54,8 @@ def check_knob(name: str, value, window: int = 0):
             raise ValueError(f"{s!r} isn't {', '.join(presets.MTP_MODES)}")
         elif name == "KNURLOGIC_PER_CHIP_ROUNDING":
             knobs.per_chip_rounding_of(s)
+        elif name == "KNURLOGIC_MTP_HEAD_TEMP":
+            knobs.mtp_head_temp_of(s)
         elif name == "KNURLOGIC_LONG_CONTEXT":
             context_window.long_context_of(s)
         elif name == "KNURLOGIC_THINKING_DEFAULT":

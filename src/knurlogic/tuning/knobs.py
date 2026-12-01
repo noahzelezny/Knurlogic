@@ -41,6 +41,7 @@ KNOB_TITLES.update({
     "KNURLOGIC_MTP_BATCH_MAX_ROWS": "MTP batch max rows",
     "KNURLOGIC_MTP_PROFILE": "MTP profile",
     "KNURLOGIC_MTP_VERIFY": "MTP verify",
+    "KNURLOGIC_MTP_HEAD_TEMP": "MTP head temperature",
     "KNURLOGIC_DISCONNECT_POLL": "Disconnect poll",
 })
 KNOB_TITLES["VQLAB_PREFILL_CHUNK"] = KNOB_TITLES["KNURLOGIC_PREFILL_CHUNK"]
@@ -345,6 +346,9 @@ KNOB_ALIASES = {
     "mtp_profile": ("KNURLOGIC_MTP_PROFILE",),
     # k: verify the first k drafts every step (engine/mtp/block_loop)
     "mtp_verify": ("KNURLOGIC_MTP_VERIFY",),
+    # t in (0, 2]: the MTP head's draft logits are divided by t before a
+    # sampled, unseeded row draws its draft (engine/mtp/batch_loop)
+    "mtp_head_temp": ("KNURLOGIC_MTP_HEAD_TEMP",),
     # off: a non-streamed request does not watch for a client hang-up
     # (interfaces/http/server)
     "disconnect_poll": ("KNURLOGIC_DISCONNECT_POLL",),
@@ -353,7 +357,8 @@ KNOB_ALIASES = {
 #: the developer knobs above: read only by env_value / env_on / env_int
 DEVELOPER_KNOBS = tuple(KNOB_ALIASES[k][0] for k in (
     "jaccl_timeout_ms", "timing_spans",
-    "mtp_batch_max_rows", "mtp_profile", "mtp_verify", "disconnect_poll"))
+    "mtp_batch_max_rows", "mtp_profile", "mtp_verify", "mtp_head_temp",
+    "disconnect_poll"))
 
 #: launch settings of the model itself, read when it loads: the same on
 #: every rank of a split (cluster/launch passes them ring-wide)
@@ -503,6 +508,28 @@ def per_chip_rounding_of(v) -> str:
     """'on' | 'off' (engine/matmul_padding.parse, without mlx)."""
     from knurlogic.engine.matmul_padding import parse
     return parse(v)
+
+
+#: the MTP head temperature's ceiling: above it the draft is flatter than
+#: any target it could usefully guess for
+MTP_HEAD_TEMP_MAX = 2.0
+
+
+def mtp_head_temp_of(v) -> float:
+    """KNURLOGIC_MTP_HEAD_TEMP as a float in (0, MTP_HEAD_TEMP_MAX]; unset
+    or empty is 1.0, which divides nothing. 0 and below are refused, not
+    read as off: a temperature divides the logits."""
+    s = str(v if v is not None else "").strip()
+    if not s:
+        return 1.0
+    try:
+        t = float(s)
+    except ValueError:
+        raise ValueError(f"{s!r} isn't a number") from None
+    if not 0.0 < t <= MTP_HEAD_TEMP_MAX:
+        raise ValueError(f"{s} isn't allowed; above 0 and at most "
+                         f"{MTP_HEAD_TEMP_MAX:g}")
+    return t
 
 
 def engine_settings(env: dict) -> dict:

@@ -65,6 +65,21 @@ def default_draft_max_rows() -> int | None:
     return None if knobs.env_on("KNURLOGIC_MTP_DYNAMIC") else ALWAYS_DRAFT
 
 
+def head_temp() -> float:
+    """KNURLOGIC_MTP_HEAD_TEMP: what the head's draft logits are divided by
+    before a sampled, unseeded row draws its draft (`MTPBatch._drafts`);
+    1.0 when unset. A value knobs.mtp_head_temp_of refuses raises
+    ValueError naming the knob."""
+    v = knobs.env_value("KNURLOGIC_MTP_HEAD_TEMP")
+    try:
+        return knobs.mtp_head_temp_of(v)
+    except ValueError as e:
+        raise ValueError(f"KNURLOGIC_MTP_HEAD_TEMP={v!r}: {e}") from None
+
+
+head_temp()   # a bad value refuses at import (serve start), not mid-request
+
+
 #: steps taken in a regime before its cost estimate counts; and how often
 #: the currently-losing regime is re-tried at the same width.
 EXPLORE_STEPS = 6
@@ -528,6 +543,8 @@ class MTPBatch:
         self.draft_max_rows = (
             draft_max_rows if draft_max_rows is not None else default_draft_max_rows()
         )
+        #: KNURLOGIC_MTP_HEAD_TEMP, read once per batch
+        self.head_temp = head_temp()
         self._clock = clock
         self.acc_est = 0.8                   # EMA of the head's hit rate (logging)
         # (rows, drafting) -> (EMA seconds per token, steps measured)
@@ -847,6 +864,13 @@ class MTPBatch:
                 d2_rows.append(mx.argmax(row, axis=-1))
                 qs.append(None)
             else:
+                # Unseeded: q is the head's own distribution, sharpened or
+                # softened by head_temp; _verdicts corrects against this
+                # same q, so the emitted token stays p-distributed.
+                # Seeded: draft and target share a key and must see the same
+                # logits to agree (sampling.Keys), so head_temp stays out.
+                if p.keys is None and self.head_temp != 1.0:
+                    row = row / self.head_temp
                 q = p.dist(row)
                 # the draft for position len+1 (t1 is at len)
                 d2_rows.append(q.sample(row_key(p, len(self.emitted[i]) + 1)))

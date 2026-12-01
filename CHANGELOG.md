@@ -4,6 +4,10 @@
 
 ### Drafting
 
+* `KNURLOGIC_MTP_HEAD_TEMP` (developer, 0 to 2, 0 excluded; unset is 1)
+  divides the MTP head's draft logits before a sampled, unseeded row draws
+  its draft; the rejection is against that same draft distribution, so
+  output is still the target's. Greedy and seeded rows are unchanged.
 * Qwen3.5 / 3.6 MoE trunks (`qwen3_5`, `qwen3_5_moe`) serve a DSpark block
   drafter: with `dspark_block_size` in the config and
   `mtp-head-dspark.safetensors` beside the weights, a step drafts a block
