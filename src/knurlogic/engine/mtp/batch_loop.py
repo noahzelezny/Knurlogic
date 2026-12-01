@@ -5,11 +5,14 @@ for B rows at once. It is batchable because with a 1-token draft EVERY row
 advances by exactly two positions per step, accepted or not, so the
 batched caches (one offset per row, shared write index) never need per-row
 trimming: rejection is ONE whole-batch rollback to t1 (caches.rollback)
-and ONE 1-wide forward of the committed t2 -- or, for caches that cannot
-roll forward (recurrent state), a restore and a 2-wide replay of [t1, t2].
-Expected forwards per step are
-1 + (1 - a^B) for 2B tokens -- a decaying win; measure before assuming it
-beats plain batching at a given B.
+and no forward at all -- the step commits t1 alone, and each row's t2
+(accepted, or the target's own) is the next step's first token; the head
+drafts from the verify's hidden state at t1. For caches that cannot roll
+forward it is a restore and a 2-wide replay of [t1, t2], and the step
+commits both. Expected tokens per forward are 2 * a^B + (1 - a^B) for a
+list that rolls forward, 2 / (1 + (1 - a^B)) for one that replays -- a
+decaying win either way; measure before assuming it beats plain batching
+at a given B.
 
 Sampling is per row (exact rejection sampling, sampling.rejection_correct;
 `draft == argmax` at temperature 0); a row's logits processors apply to the
@@ -502,12 +505,16 @@ class MTPBatch:
     carries_draft = True
 
     def __init__(self, model, head, get_h: Callable[[], mx.array], *,
-                 copy_caches: bool, draft_max_rows: int | None = None,
+                 copy_caches: bool, record_caches: bool = False,
+                 draft_max_rows: int | None = None,
                  clock: Callable[[], float] = time.perf_counter):
         self.model = model
         self.head = head
         self.get_h = get_h
         self.copy_caches = copy_caches
+        #: the family's caches roll back to a prefix of the verify without
+        #: a replay (cache_semantics "record", caches.snapshot)
+        self.record_caches = record_caches
         # A fixed ceiling (explicit or KNURLOGIC_MTP_BATCH_MAX_ROWS) wins; otherwise
         # the regime is chosen by MEASURED cost per committed token, per row
         # count (see drafting_pays). The unknown is not acceptance alone but
@@ -765,7 +772,8 @@ class MTPBatch:
     # ------------------------------------------------------------------ step
 
     def step(self) -> list[RowStep]:
-        """One speculative step: every live row commits two tokens.
+        """One step: every live row commits one token or two (a plain
+        step, or a drafting one: `_draft_step`).
 
         Returns one RowStep per row in batch order (rows that finish are
         removed from the batch before returning, so `uids` afterwards lists
@@ -836,13 +844,16 @@ class MTPBatch:
         return live, d2, qs
 
     def _draft_step(self, B: int, pre=None) -> list[RowStep]:
-        """One speculative step: every row commits t1 and a verified t2.
+        """One speculative step: every row commits t1 and a verified t2 --
+        or t1 alone, t2 leading the next step, when a row rejected and the
+        caches rolled back to t1 without a replay (module docstring).
         `pre`: (live, d2, qs) already drawn (a pipeline's B1)."""
         assert self.t1 is not None and self.row_t1 is not None
         live, d2, qs = pre if pre is not None else self._drafts(B)
 
         # --- verify: one 2-wide forward over the batch -------------------
-        csnap = snapshot(self.cache, copy=self.copy_caches)
+        csnap = snapshot(self.cache, copy=self.copy_caches,
+                         record=self.record_caches)
         pos2 = self._pos_kw(2)
         lg2 = self.model(mx.stack([self.t1, d2], axis=1), cache=self.cache,
                          **pos2)
@@ -886,22 +897,18 @@ class MTPBatch:
             return self._plain_step(then=t2)
 
         # --- rollback if anyone rejected: t1 stays, t2 is fed ------------
-        h_pair = None
         if all(ok_flags):
             release(self.cache, csnap)
         else:
             h_v = self.get_h() if self.any_drafting else None
-            if rollback(self.cache, csnap, 1):
-                # the verify's first position is t1's: only t2 is new
-                lg1 = self.model(t2[:, None], cache=self.cache,
-                                 **self._pos_kw(1, start=1))
-                lg2 = mx.concatenate([lg2[:, :1], lg1], axis=1)
-                if h_v is not None:
-                    h_pair = mx.concatenate([h_v[:, :1], self.get_h()],
-                                            axis=1)
-            else:
-                lg2 = self.model(mx.stack([self.t1, t2], axis=1),
-                                 cache=self.cache, **pos2)
+            if rollback(self.cache, csnap, 1, trim=self.record_caches):
+                # the caches hold t1 and the verify's first position is
+                # t1's: its logits and hidden state are a plain step's, so
+                # t1 commits with no forward and t2 goes first next step
+                return self._commit_t1(
+                    lg2[:, 0], None if h_v is None else h_v[:, :1], t2)
+            lg2 = self.model(mx.stack([self.t1, t2], axis=1),
+                             cache=self.cache, **pos2)
 
         # the forward that fed t2 last: verify, or the replay above
         self._feed_stops(-1, 2)
@@ -917,8 +924,7 @@ class MTPBatch:
 
         # --- next-step state for the survivors ---------------------------
         row_t1 = lg2[:, 1]
-        if h_pair is None and self.any_drafting:
-            h_pair = self.get_h()
+        h_pair = self.get_h() if self.any_drafting else None
         t_next_rows = [
             pick(row_t1[i:i + 1], self.params[i], self.emitted[i]) for i in keep
         ]
@@ -1052,11 +1058,30 @@ class MTPBatch:
         batch shrinks back under the ceiling. `then` ([B]): the next tokens,
         already drawn (a drafting step cut to t1, `_draft_step`).
         """
-        B = len(self.uids)
         assert self.t1 is not None and self.row_t1 is not None
         lg = self.model(self.t1[:, None], cache=self.cache,
                         **self._pos_kw(1))                      # [B, 1, V]
         self._feed_stops(0, 1)
+        if then is not None:
+            # the next tokens are not this forward's: nothing below would
+            # evaluate it on a tensor follower (no head, no draft), and its
+            # layers' all_sums would meet rank 0's next exchange (Desync).
+            # Every rank runs it here, before anything else crosses.
+            mx.eval(lg)
+        return self._commit_t1(lg[:, 0],
+                               self.get_h() if self.any_drafting else None,
+                               then)
+
+    def _commit_t1(self, row_next: mx.array, h: mx.array | None,
+                   then: mx.array | None) -> list[RowStep]:
+        """Every row commits t1, which the caches already hold: `row_next`
+        ([B, V]) is the trunk's logits after it and `h` ([B, 1, D], None
+        when no row drafts) its hidden state there -- a plain step's
+        forward, or the first position of a verify the caches rolled back
+        to. The next tokens are `then` when already drawn, else sampled
+        from `row_next`."""
+        B = len(self.uids)
+        assert self.t1 is not None and self.row_t1 is not None
         fin = finite_rows(self.row_t1)[:, None]     # lazy NaN guard
         t1_list = self.t1.tolist()
         # The head already drafted the token after t1 (draft_row); the trunk
@@ -1084,14 +1109,7 @@ class MTPBatch:
             if finish is None:
                 keep.append(i)
 
-        row_t1 = lg[:, 0]
-        if then is not None:
-            # the next tokens are not this forward's: nothing below would
-            # evaluate it on a tensor follower (no head, no draft), and its
-            # layers' all_sums would meet rank 0's next exchange (Desync).
-            # Every rank runs it here, before anything else crosses.
-            mx.eval(lg)
-        h = self.get_h() if self.any_drafting else None
+        row_t1 = row_next
         t_next_rows = [
             then[i:i + 1] if then is not None
             else pick(row_t1[i:i + 1], self.params[i], self.emitted[i])

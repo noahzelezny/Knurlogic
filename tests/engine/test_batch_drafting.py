@@ -192,7 +192,10 @@ def test_prefill_stores_a_checkpoint_at_each_segment_end():
     model, head, sys_, user, tail_a, _ = _turns()
     _, ckpts = _drive(MTPBatchGenerator(model, head, prefill_step_size=16),
                       [sys_, user, tail_a], 4)
-    assert [len(k) for k, _ in ckpts] == [20, 50]
+    # the segment ends; a request that decodes for more calls than these
+    # four tokens take also reports the prompt's last-token boundary (52),
+    # one checkpoint per call, so how many arrive depends on the step count
+    assert [len(k) for k, _ in ckpts][:2] == [20, 50]
     assert ckpts[1][0] == sys_ + user
 
 
@@ -212,7 +215,7 @@ def test_a_new_turn_restored_from_the_checkpoint_matches_a_fresh_prefill():
     model, head, sys_, user, tail_a, next_b = _turns()
     _, ckpts = _drive(MTPBatchGenerator(model, head, prefill_step_size=16),
                       [sys_, user, tail_a], 4)
-    key, entry = ckpts[-1]
+    key, entry = ckpts[1]           # the one at sys_ + user
     prompt_b = sys_ + user + next_b
 
     gen = MTPBatchGenerator(model, head, prefill_step_size=16)
@@ -237,7 +240,7 @@ def test_checkpoint_restore_can_fail(monkeypatch):
     model, head, sys_, user, tail_a, next_b = _turns()
     _, ckpts = _drive(bg.MTPBatchGenerator(model, head, prefill_step_size=16),
                       [sys_, user, tail_a], 4)
-    key, entry = ckpts[-1]
+    key, entry = ckpts[1]           # the one at sys_ + user
     entry = [e for e in entry if not isinstance(e, bg.HeadCarry)]
     gen = bg.MTPBatchGenerator(model, head, prefill_step_size=16)
     _drive(gen, [next_b], 5, cache=copy.deepcopy(entry), prefix=key)

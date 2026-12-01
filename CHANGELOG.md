@@ -22,6 +22,12 @@
 * A folder with a block drafter's sidecar its config does not arm drafts
   with the one-token head beside it, and the launch banner, resolver, fit
   and binding all name that head; the fit counts only its bytes.
+* A rejected draft no longer runs the trunk a second time on Qwen3.5 /
+  3.6 trunks (`qwen3_5`, `qwen3_5_moe`): the caches roll back to the
+  committed token (the recurrent layers rebuild their state from the
+  verify's own tensors) and the corrected token leads the next step.
+  DeepSeek-V4, whose caches already rolled back, drops its extra forward the
+  same way.
 * The GDN recurrence reads a mask broadcast across rows correctly (no
   serving path passed one).
 

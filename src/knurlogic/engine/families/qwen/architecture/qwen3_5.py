@@ -530,6 +530,18 @@ class GatedDeltaNet(nn.Module):
                            self.head_k_dim, self.num_v_heads, self.head_v_dim)
         state = cache[1] if cache else None
 
+        # knurlogic vendored edit 13: while a speculative forward records
+        # (engine/mtp/caches.Recording on `cache.spec`), leave it how to
+        # rebuild this layer's state after only the forward's first `keep`
+        # positions: no projection and no conv runs again
+        spec = getattr(cache, "spec", None)
+        if spec is not None:
+            # a right-padded forward (`lengths`) is a prefill, never a
+            # verify: recorded as one no prefix can be rebuilt of
+            spec.fed.append((S, None if cache.lengths is not None else
+                             self._prefix_state(conv_input, q, k, v, a, b,
+                                                state, mask)))
+
         # knurlogic vendored edit 8: beta and g in the reference's precision
         out, state = gated_delta(
             q,
@@ -555,6 +567,29 @@ class GatedDeltaNet(nn.Module):
             out = mx.distributed.all_sum(out, group=self.sharding_group)
 
         return out
+
+
+    def _prefix_state(self, conv_input, q, k, v, a, b, state, mask):
+        """knurlogic vendored edit 13: this forward's own tensors -> a
+        function `keep` -> [conv state, recurrent state] as a forward of
+        only its first `keep` positions leaves them. The conv state is a
+        slice of `conv_input` (the old state, then the forward's qkv rows);
+        the recurrent state is the scan over the first `keep` of the q, k,
+        v, a, b this forward computed, from the state it started on: each
+        position's depend on no later one, and the scan steps in order, so
+        it is the state a `keep`-wide forward computes."""
+        n_keep = self.conv_kernel_size - 1
+        use_kernel = not self.training
+
+        def after(keep: int) -> list:
+            conv = mx.contiguous(conv_input[:, keep:keep + n_keep, :])
+            _, st = gated_delta(
+                q[:, :keep], k[:, :keep], v[:, :keep], a[:, :keep],
+                b[:, :keep], self.A_log, self.dt_bias, state,
+                None if mask is None else mask[:, :keep],
+                use_kernel=use_kernel)
+            return [conv, st]
+        return after
 
 
 class DecoderLayer(nn.Module):

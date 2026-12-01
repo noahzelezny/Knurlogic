@@ -62,7 +62,10 @@ _QWEN35_HEAD = dict(
     head="knurlogic.engine.families.qwen.heads.qwen35:Qwen35Head",
     capture="norm", draft_cache="KVCache",
     sidecar_name="mtp-head-q6.safetensors",
-    cache_semantics="reassign",
+    # "record": "reassign", and GatedDeltaNet leaves how to rebuild its
+    # state at a prefix of the verify (architecture edit 13), so a rejected
+    # draft rolls the list back to the committed tokens without a replay
+    cache_semantics="record",
     # a sidecar's top-level tensor prefixes: how a head is recognised when
     # its metadata does not say (measured from the sidecars on disk)
     layout=("block", "fc", "norm_e", "norm_h", "norm_out"),

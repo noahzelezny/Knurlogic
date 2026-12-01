@@ -199,7 +199,7 @@ def test_a_quantized_checkpoint_restores_like_a_fresh_prefill(bits,
     install(model, bits)
     first = MTPBatchGenerator(model, head, prefill_step_size=16)
     _, ckpts = _drive(first, [sys_, user, tail_a], 4)
-    key, entry = ckpts[-1]
+    key, entry = ckpts[1]           # the one at sys_ + user
     if bits:
         assert any(type(c) is QuantKVCache for c in entry)
     gen = MTPBatchGenerator(model, head, prefill_step_size=16)

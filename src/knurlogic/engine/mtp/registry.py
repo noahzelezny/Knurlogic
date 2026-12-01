@@ -10,8 +10,11 @@ Nothing in this package names an architecture. A `FamilySpec` says:
                    pre-lm_head activation (wrapped for the generation's
                    duration, capture.py).
   draft_cache      the attribute that builds the head's own KV cache.
-  cache_semantics  "reassign" or "copy" (caches.py); new families start at
-                   "copy" until `caches.check_snapshot_semantics` passes.
+  cache_semantics  "reassign", "copy" or "record" (caches.py); new families
+                   start at "copy" until `caches.check_snapshot_semantics`
+                   passes. "record" is "reassign" whose recurrent layers
+                   also leave how to rebuild their state at a prefix of a
+                   speculative forward, so a rejection needs no replay.
   block            a block drafter the family also ships (DSpark:
                    deepseek_v4's, qwen3_5's): {"head", "sidecar_name",
                    "config"}. Chosen
@@ -125,8 +128,8 @@ def _block_on(model, block: dict) -> bool:
 def register(spec: FamilySpec, *, replace: bool = False) -> FamilySpec:
     if spec.name in FAMILIES and not replace:
         raise ValueError(f"family already registered: {spec.name}")
-    if spec.cache_semantics not in ("reassign", "copy"):
-        raise ValueError(f"cache_semantics must be 'reassign' or 'copy', "
+    if spec.cache_semantics not in ("reassign", "copy", "record"):
+        raise ValueError(f"cache_semantics must be 'reassign', 'copy' or 'record', "
                          f"got {spec.cache_semantics!r}")
     FAMILIES[spec.name] = spec
     return spec
@@ -161,6 +164,17 @@ def resolve(model, family: str | None = None) -> FamilySpec:
         f"{sorted(FAMILIES)}. Adding one is a head entry in "
         f"its family's manifest (knurlogic/engine/families/) plus a head "
         f"module.")
+
+
+def records(model) -> bool:
+    """Does the model's family leave its caches at a prefix of a
+    speculative forward without a replay (cache_semantics "record")? A
+    family fact, so a split's follower, which holds no head, answers as
+    rank 0 does; False for a family with no head registered."""
+    try:
+        return resolve(model).cache_semantics == "record"
+    except KeyError:
+        return False
 
 
 # ------------------------------------------------------------------ builtins

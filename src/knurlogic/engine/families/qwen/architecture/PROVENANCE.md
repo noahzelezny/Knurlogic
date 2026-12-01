@@ -234,3 +234,26 @@ with `[gather_axis] Cannot calculate VJP with respect to indices`
 them reaches the head that reads them (`heads/qwen3_5_dspark.py`). The trunk
 reads none of them: its numbers are unchanged, and a config without them
 loads as before (`dspark_block_size` 0 is no DSpark).
+
+## Vendored edit 13 (rollback without a replay, 2026-12-01; qwen3_5.py)
+
+**A rejected draft no longer replays the trunk.** `GatedDeltaNet.__call__`,
+while its cache carries a `spec` (engine/mtp/caches.Recording, hung there by
+`snapshot(record=True)` for the length of a speculative step), appends
+`(S, after)` to `spec.fed`: `after(keep)` (`_prefix_state`) returns the
+layer's [conv state, recurrent state] as a forward of only the first `keep`
+positions leaves them. The conv state is a slice of this forward's
+`conv_input` (the old state, then its qkv rows); the recurrent state is `gated_delta` over the first
+`keep` of the q, k, v, a, b this forward already computed, from the state it
+started on. Causal: no position's tensors depend on a later one, and the scan
+steps in order, so nothing is projected or convolved again and the result is
+the state a `keep`-wide forward computes
+(tests/engine/test_qwen35_rollback.py: equal to a fresh forward of the kept
+tokens). A right-padded forward (`cache.lengths`, a prefill) records that
+it cannot be rebuilt, and the caller restores and replays. A forward whose
+cache carries no `spec` -- every plain forward, and
+every family that is not `cache_semantics="record"` -- is unchanged.
+Why: a Qwen cache list could not be left at a prefix of a verify, so a
+rejected draft restored it and ran the committed tokens again: about 21 ms
+of a 47 ms rejected step on the Ornith-35B (M3 Ultra, 2026-11-28 medians),
+on the ~18% of steps that reject.

@@ -22,6 +22,14 @@ leaves a list of them at the first `keep` positions the forward fed
 without running the model again. Any other list is restored instead, and
 the caller replays.
 
+A family whose recurrent layers re-run their own state update
+(cache_semantics "record": qwen3_5's GatedDeltaNet, architecture edit 13)
+rolls forward the same way with stock caches: `snapshot(record=True)`
+hangs a `Recording` on each state cache, the layer leaves on it how to
+rebuild its state after any prefix of the forward, and the attention
+caches beside it trim to that prefix (a causal forward's first rows are
+the prefix's own).
+
 Keeping old references is a free snapshot only for an architecture that
 REASSIGNS its slots (mlx arrays are immutable); one that writes in place
 would corrupt the saved reference. So the policy is a per-family field,
@@ -185,13 +193,77 @@ def _pos(c):
     return c.size() if is_batch_attention(c) else c.offset
 
 
+class Recording:
+    """A state cache's speculative forward, held on it (`c.spec`) from
+    snapshot to rollback / restore / release: what the cache held before,
+    and one (width, replay) per forward its layer ran since, where
+    `replay(keep)` is the state list after only the forward's first `keep`
+    positions (None: a forward no prefix can be rebuilt of). The layer
+    that owns the state appends to `fed`; nothing else writes here."""
+    __slots__ = ("state", "ahead", "fed")
+
+    def __init__(self, c, state: list):
+        self.state = state
+        #: an mlx-lm ArraysCache's per-row counts, which `advance` moves in
+        #: place: held as new handles (see _grab)
+        self.ahead = {n: _grab(getattr(c, n))
+                      for n in ("left_padding", "lengths") if hasattr(c, n)}
+        self.fed: list = []
+
+    def rewind(self, c) -> None:
+        """The per-row counts as they were at the snapshot."""
+        for n, v in self.ahead.items():
+            setattr(c, n, _put(v))
+
+    def can_rollback(self, keep: int) -> bool:
+        """Exactly one forward since the snapshot, one its layer can
+        rebuild a prefix of, and `keep` inside it."""
+        return (len(self.fed) == 1 and self.fed[0][1] is not None
+                and 0 <= keep <= self.fed[0][0])
+
+    def rollback(self, c, keep: int) -> None:
+        """Leave `c` as the forward's first `keep` positions leave it
+        (`can_rollback(keep)` must hold)."""
+        width, replay = self.fed[0]
+        if keep == width:
+            return
+        self.rewind(c)
+        if keep == 0:
+            c.cache = list(self.state)
+            return
+        c.cache = list(replay(keep))
+        c.advance(keep)
+
+
 def can_record(c) -> bool:
     """A cache that records a speculative forward and rolls back to any
     position inside it (architecture edit 19)."""
     return callable(getattr(c, "spec_begin", None))
 
 
-def snapshot(caches, *, copy: bool = True) -> list:
+def _trim_to(c, at) -> None:
+    """Trim an attention cache back to position `at`: a composite's
+    members each to theirs (`at` a list, one per member)."""
+    if isinstance(at, list):
+        for sub, off in zip(c.caches, at):
+            _trim_to(sub, off)
+        return
+    now = _pos(c)
+    if now > at:
+        c.trim(now - at)
+    elif now < at:
+        raise RuntimeError(
+            f"attention cache went BACKWARDS since the snapshot "
+            f"({now} < {at}); rollback would corrupt it")
+
+
+#: the snapshot kinds of an attention cache: positions, no arrays
+_ATTENTION = ("attn", "battn", "attn-list")
+
+
+def snapshot(caches, *, copy: bool = True, record: bool = False) -> list:
+    """`record`: the family's state caches record the forward (module
+    docstring), so `rollback(trim=True)` can leave the list at a prefix."""
     snaps: list = []
     for c in caches:
         if can_record(c):
@@ -210,6 +282,8 @@ def snapshot(caches, *, copy: bool = True) -> list:
             if copy:
                 state = [mx.array(x) if isinstance(x, mx.array) else x
                          for x in state]
+            if record:
+                c.spec = Recording(c, state)
             snaps.append(("state", getattr(c, "offset", None), state))
         else:
             raise TypeError(
@@ -228,38 +302,34 @@ def restore(caches, snaps) -> None:
         elif kind == "whole":
             # a rollback may run twice from one snapshot (the replay)
             _put(state)
-        elif kind == "attn":
-            n = c.offset - offset
-            if n > 0:
-                c.trim(n)
-            elif n < 0:
-                raise RuntimeError(
-                    f"attention cache went BACKWARDS since the snapshot "
-                    f"({c.offset} < {offset}); rollback would corrupt it")
-        elif kind == "battn":
-            n = c.size() - offset
-            if n > 0:
-                c.trim(n)
-            elif n < 0:
-                raise RuntimeError(
-                    f"batched attention cache went BACKWARDS since the "
-                    f"snapshot ({c.size()} < {offset}); rollback would corrupt it")
-        elif kind == "attn-list":
-            for sub, off in zip(c.caches, offset):
-                n = _pos(sub) - off
-                if n > 0:
-                    sub.trim(n)
-                elif n < 0:
-                    raise RuntimeError(
-                        f"attention cache went BACKWARDS since the snapshot "
-                        f"({_pos(sub)} < {off}); rollback would corrupt it")
+        elif kind in _ATTENTION:
+            _trim_to(c, offset)
         else:
+            rec = getattr(c, "spec", None)
+            if rec is not None:
+                c.spec = None
+                rec.rewind(c)
             c.cache = list(state)
             if offset is not None:
                 c.offset = offset
 
 
-def rollback(caches, snaps, keep: int) -> bool:
+def _can_roll(c, s, keep: int, trim: bool) -> bool:
+    """Can this cache be left `keep` positions past its snapshot `s`
+    without a forward?"""
+    if s[0] == "spec":
+        return c.spec_can_rollback(keep)
+    if not trim:
+        return False
+    if s[0] in _ATTENTION:
+        return True
+    rec = getattr(c, "spec", None)
+    # a state cache with a position of its own is not one a Recording moves
+    return s[0] == "state" and s[1] is None and rec is not None \
+        and rec.can_rollback(keep)
+
+
+def rollback(caches, snaps, keep: int, *, trim: bool = False) -> bool:
     """Leave every cache at `keep` positions past its snapshot -- the first
     `keep` tokens of the forward run since -- without running the model,
     by the recording caches' own bookkeeping (`can_record`). True when
@@ -270,14 +340,27 @@ def rollback(caches, snaps, keep: int) -> bool:
     Only a list of recording caches rolls forward, never a mix with
     trimmed attention caches: a pipeline's stages hold different layers,
     and every rank must take the same path (the replay is a forward every
-    rank runs), so the answer has to follow the family, not the stage."""
-    ok = bool(snaps) and all(s[0] == "spec" for s in snaps) and all(
-        c.spec_can_rollback(keep) for c in caches)
+    rank runs), so the answer has to follow the family, not the stage.
+    `trim` is that family-wide answer for a "record" family (taken with
+    `snapshot(record=True)`): its attention caches trim to the prefix and
+    its state caches rebuild theirs (`Recording`), whichever a stage
+    holds."""
+    ok = bool(snaps) and all(
+        _can_roll(c, s, keep, trim) for c, s in zip(caches, snaps))
     if not ok:
         restore(caches, snaps)
         return False
-    for c in caches:
-        c.spec_rollback(keep)
+    for c, s in zip(caches, snaps):
+        kind, at, _ = s
+        if kind == "spec":
+            c.spec_rollback(keep)
+        elif kind == "attn-list":
+            _trim_to(c, [a + keep for a in at])
+        elif kind in _ATTENTION:
+            _trim_to(c, at + keep)
+        else:
+            rec, c.spec = c.spec, None
+            rec.rollback(c, keep)
     return True
 
 
@@ -287,6 +370,8 @@ def release(caches, snaps) -> None:
     for c, s in zip(caches, snaps):
         if s[0] == "spec":
             c.spec_end()
+        elif s[0] == "state" and getattr(c, "spec", None) is not None:
+            c.spec = None
 
 
 def check_snapshot_semantics(caches, advance) -> bool:

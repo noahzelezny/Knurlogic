@@ -14,9 +14,10 @@ a token of the target's distribution, so nothing is resampled. One row
 loses nothing; at B rows the rows that accepted more give back the excess
 (the batch's acceptance is its worst row's). When m < k the trunk rolls
 back to the m + 1 committed positions (caches.rollback: deepseek_v4's
-cache by its own bookkeeping, architecture edit 19), and the head takes
-the verify's hidden states of those positions; a cache that cannot roll
-forward is restored and [t1, d_1..d_m] replayed, as MTPBatch replays.
+cache by its own bookkeeping, architecture edit 19; qwen3_5's by its
+recurrent layers' own state update, edit 13), and the head takes the
+verify's hidden states of those positions; a cache that cannot roll
+forward is restored and [t1, d_1..d_m] replayed.
 
 The head drafts all K in its one pass, but a step verifies only the first
 k (1..K): a wider MoE forward reads more experts, and drafts the head
@@ -492,7 +493,8 @@ class BlockBatch(MTPBatch):
         judge = self.coord is None or self.coord.leader
 
         # --- verify: one (K + 1)-wide forward ----------------------------
-        csnap = snapshot(self.cache, copy=self.copy_caches)
+        csnap = snapshot(self.cache, copy=self.copy_caches,
+                         record=self.record_caches)
         inp = mx.concatenate([self.t1[:, None].astype(mx.int32), d], axis=1)
         pos_v = self._pos_kw(K + 1)
         lg = self.model(inp, cache=self.cache, **pos_v)       # [B, K+1, V]
@@ -553,7 +555,7 @@ class BlockBatch(MTPBatch):
         if m == K:
             release(self.cache, csnap)
             h_c = h_v
-        elif rollback(self.cache, csnap, m + 1):
+        elif rollback(self.cache, csnap, m + 1, trim=self.record_caches):
             # the head takes the committed positions' hidden states from
             # the verify: a causal forward's first m + 1 are theirs
             h_c = None if h_v is None else h_v[:, :m + 1]

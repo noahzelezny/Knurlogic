@@ -158,8 +158,8 @@ decisions:
     head exactly as far along as the trunk; `split_pool_entry` refuses one
     that is not, and the row prefills from scratch instead of drafting off
     the wrong history.
-  - the row count moves in lockstep, so rejection is one whole-batch trim
-    and replay (see batch_loop's docstring for what that costs and when).
+  - the row count moves in lockstep, so rejection is one whole-batch
+    rollback (see batch_loop's docstring for what that costs and when).
 
 The outside contract is the executor's: `insert_segments / next / remove /
 extract_cache / close / prompt_cache_nbytes`. So the class SUBCLASSES
@@ -207,31 +207,44 @@ empty think block it generated with).
 ## src/knurlogic/engine/mtp/batch_loop.py
 
 The drafting step -- draft one token with the head, verify it inside a
-2-token trunk forward, roll back and replay on rejection -- runs over B rows
-at once, which lets the batch engine keep drafting when several requests are
-in flight instead of trading the head away for batching.
+2-token trunk forward, roll back on rejection -- runs over B rows at once,
+which lets the batch engine keep drafting when several requests are in
+flight instead of trading the head away for batching.
 
 What makes it batchable at all is a property of the 1-token draft: EVERY
-row advances by exactly two positions per step, accepted or not.
+row advances by the same count per step, two when every row accepted.
 
   accepted -> the verify forward committed [t1, d2]; the caches are right.
   rejected -> the caches hold [t1, d2] with the wrong second token; the
-              trunk's own t2 came out of the same forward, so the step still
-              emits two tokens, but position offset-1 has to be rewritten.
+              trunk's own t2 came out of the same forward.
 
 Because the row count in the KV cache is lockstep, the batched caches
 (mlx-lm's BatchKVCache, one offset per row, shared write index) never need
-per-row trimming. Rejection is handled as ONE whole-batch trim(2) and ONE
-whole-batch replay forward with the tokens that actually committed -- for a
-row that accepted, the replay writes back exactly what was there. That
-costs an extra forward whenever ANY row rejects, i.e. with acceptance a and
-B rows the expected forwards per step are 1 + (1 - a^B) for 2B tokens,
-against B tokens per forward without drafting. It is a decaying win, not a
-free one: measure it before assuming it beats plain batching at a given B.
+per-row trimming. Rejection is ONE whole-batch rollback, by one of two
+paths the family's caches decide (`caches.rollback`):
+
+  roll forward -> the caches are left holding t1 without running the model
+              (deepseek_v4's recording cache, edit 19; qwen3_5's recurrent
+              layers rebuilding their state from the verify's own tensors,
+              edit 13, with the attention caches trimmed). The verify's
+              first position IS a plain step of t1, so the step commits t1
+              alone with no second forward, each row's t2 (accepted, or the
+              target's own) leads the next step, and the head drafts from
+              the verify's hidden state at t1. One forward per step always:
+              2B tokens when every row accepted, B otherwise.
+  replay    -> a cache list that cannot be left at a prefix is restored and
+              [t1, t2] is run again: the step commits both tokens, for an
+              extra forward whenever ANY row rejects -- with acceptance a
+              and B rows, 1 + (1 - a^B) forwards for 2B tokens.
+
+Either way it is a decaying win against B tokens per forward without
+drafting, not a free one: measure it before assuming it beats plain batching
+at a given B.
 
 A row that cannot draft (a request carrying images, whose head seeding the
-vision embedding would corrupt) rides along: it pays the replay every step
-and gets the trunk's own tokens, never a drafted one.
+vision embedding would corrupt) rides along: it counts as a rejection every
+step (a rollback, or a replay) and gets the trunk's own tokens, never a
+drafted one.
 
 Sampling is per row -- temperature, top-p, processors, and the acceptance
 test are the row's own -- so a batch may mix greedy and sampled requests.
@@ -270,8 +283,9 @@ fewest drafts any row accepted. A row that accepted more keeps its token
 at position m (its accepted draft: already a sample of the target), so
 nothing is resampled and the verdicts stay exact; one row loses nothing.
 When m < K the trunk rolls back to the m + 1 committed tokens by its own
-cache bookkeeping (DeepSeek-V4 edit 19, `caches.rollback`), with no second
-forward; a replay is only the fallback for a cache that cannot roll back.
+cache bookkeeping (DeepSeek-V4 edit 19, Qwen3.5 edit 13, `caches.rollback`),
+with no second forward; a replay is only the fallback for a cache that
+cannot roll back.
 A step verifies only the first k of its K drafts, k chosen from the head's
 confidence (or measured per-position acceptance) over each width's timed
 cost (`block_loop._width`; KNURLOGIC_MTP_VERIFY=k fixes it).

@@ -34,7 +34,7 @@ from .batch_loop import ForwardFailed, MTPBatch, RowParams, admit
 from .block_loop import BlockBatch
 from .caches import position, settle
 from .capture import capture_input
-from .registry import resolve
+from .registry import records, resolve
 from .sampling import Keys, NonFiniteLogits, make_distribution, nonfinite_message
 
 logger = logging.getLogger(__name__)
@@ -255,7 +255,7 @@ class MTPBatchGenerator(BatchGenerator):
             self._make_draft_cache = (
                 head.make_draft_cache if hasattr(head, "make_draft_cache")
                 else (lambda: spec.make_draft_cache(arch)))
-            copy = spec.cache_semantics != "reassign"
+            copy = spec.cache_semantics == "copy"
             name = spec.name
         else:
             # No head: nothing to capture, nothing to seed. A snapshot is
@@ -270,7 +270,8 @@ class MTPBatchGenerator(BatchGenerator):
         #: server's object: families embed with it, the server compares it)
         self._trunk = logits_trunk(model)
         batch = BlockBatch if getattr(head, "block_size", 0) else MTPBatch
-        self._batch = batch(self._trunk, head, get_h, copy_caches=copy)
+        self._batch = batch(self._trunk, head, get_h, copy_caches=copy,
+                            record_caches=records(model))
         self._batch.finish_at = self._finish_at
         self._n_trunk = len(make_prompt_cache(self.model))
         #: engine/split/pipeline.Coord on a pipeline split, else None
@@ -332,6 +333,7 @@ class MTPBatchGenerator(BatchGenerator):
         b = self._batch
         self._batch = BlockBatch(self._trunk, None, b.get_h,
                                  copy_caches=b.copy_caches,
+                                 record_caches=b.record_caches,
                                  block_size=block_size)
         self._batch.finish_at = self._finish_at
         core = core_of(self.model)

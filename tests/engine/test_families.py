@@ -136,7 +136,7 @@ def test_every_head_a_manifest_names_imports():
     for name, h in families.build_maps()["heads"].items():
         mod, _, attr = h["head"].partition(":")
         assert hasattr(importlib.import_module(mod), attr), (name, h["head"])
-        assert h["cache_semantics"] in ("reassign", "copy"), name
+        assert h["cache_semantics"] in ("reassign", "copy", "record"), name
 
 
 def test_every_architecture_registers_without_mlx_vlm():
