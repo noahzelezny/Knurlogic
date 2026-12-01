@@ -27,7 +27,7 @@ from mlx_lm.sample_utils import (
     make_logits_processors,
 )
 
-__all__ = ["Distribution", "Keys", "make_distribution", "top_p_within_k",
+__all__ = ["Distribution", "Keys", "make_distribution",
            "make_logits_processors", "rejection_correct", "acceptance_profile"]
 
 
@@ -107,20 +107,14 @@ def make_distribution(
         return None
 
     methods = []
-    # top_p then top_k alone: cut the nucleus within the k candidates
-    # instead of sorting the whole vocabulary (top_p_within_k)
-    fused = (0 < top_p < 1.0 and top_k > 0 and min_p == 0.0
-             and xtc_probability <= 0.0)
-    if fused:
-        methods.append(lambda x: top_p_within_k(x, top_p, top_k))
-    elif 0 < top_p < 1.0:
+    if 0 < top_p < 1.0:
         methods.append(lambda x: apply_top_p(x, top_p))
     if min_p != 0.0:
         methods.append(lambda x: apply_min_p(x, min_p, min_tokens_to_keep))
     if xtc_probability > 0.0:
         methods.append(lambda x: apply_xtc(x, xtc_probability, xtc_threshold,
                                            xtc_special_tokens or []))
-    if top_k > 0 and not fused:
+    if top_k > 0:
         methods.append(lambda x: apply_top_k(x, top_k))
 
     inv_temp = 1.0 / temp
@@ -134,35 +128,6 @@ def make_distribution(
         return Distribution(probs=mx.softmax(scaled, axis=-1), logits=scaled)
 
     return distribution
-
-
-def top_p_within_k(logprobs: mx.array, top_p: float, top_k: int) -> mx.array:
-    """`apply_top_k(apply_top_p(logprobs, top_p), top_k)` without sorting
-    the vocabulary: the nucleus is a prefix of the descending order, so
-    only the k candidates need sorting.
-
-    The candidates are `apply_top_k`'s own (`argpartition(-x, k-1)[:k]`,
-    which breaks a tie at the k-th place by index, so masking smaller
-    values -- what `apply_top_p` does first -- never changes them). The
-    nucleus cut is `apply_top_p`'s: drop a candidate when it is below the
-    first one whose mass strictly above it reaches top_p of the total; a
-    value equal to that one is kept (the threshold is a value, so ties at
-    the cut stay in). The total is the full vocabulary's, by logsumexp."""
-    v = logprobs.shape[-1]
-    if not 0 < top_k < v:
-        raise ValueError(f"top_k must be in (0, {v}), not {top_k}")
-    cand = mx.argpartition(-logprobs, kth=top_k - 1, axis=-1)[..., :top_k]
-    kept = mx.take_along_axis(logprobs, cand, axis=-1)
-    vals = mx.sort(kept, axis=-1)[..., ::-1]
-    probs = mx.exp(vals.astype(mx.float32))
-    above = mx.cumsum(probs, axis=-1, inclusive=False)  # mass strictly above
-    cut = top_p * mx.exp(mx.logsumexp(logprobs.astype(mx.float32), axis=-1,
-                                      keepdims=True))
-    n_keep = (above < cut).sum(axis=-1, keepdims=True)
-    threshold = mx.take_along_axis(vals, n_keep - 1, axis=-1)
-    kept = mx.where(kept < threshold, -float("inf"), kept)
-    out = mx.full(logprobs.shape, -float("inf"), logprobs.dtype)
-    return mx.put_along_axis(out, cand, kept.astype(logprobs.dtype), axis=-1)
 
 
 def rejection_correct(p: mx.array, q: mx.array, draft: mx.array):
