@@ -200,7 +200,7 @@ class Recording:
     `replay(keep)` is the state list after only the forward's first `keep`
     positions (None: a forward no prefix can be rebuilt of). The layer
     that owns the state appends to `fed`; nothing else writes here."""
-    __slots__ = ("state", "ahead", "fed")
+    __slots__ = ("ahead", "fed", "state")
 
     def __init__(self, c, state: list):
         self.state = state
