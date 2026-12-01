@@ -169,8 +169,9 @@ def main(argv=None) -> int:
         print(text)
         return 1 if bad else 0
     if not a.artifact:
+        from knurlogic.interfaces.drafting import find_models
         from knurlogic.machine import discover
-        print(discover.render(discover.find()))
+        print(discover.render(find_models()))
         print("\nRun `knurlogic doctor <artifact>` to check one model "
               "against this machine, or `knurlogic doctor --cluster`.")
         return 0

@@ -15,6 +15,8 @@ from knurlogic.engine import matmul_padding, mtp
 from knurlogic.engine.model import state
 from knurlogic.engine.mtp import binding, registry
 from knurlogic.interfaces import serve
+from knurlogic.interfaces.drafting import find_models
+from knurlogic.machine import discover
 from knurlogic.machine.artifact import Artifact
 from knurlogic.tuning import fit, resolve
 
@@ -132,3 +134,30 @@ def test_banner_resolve_fit_and_binding_name_the_same_head(
     resolve.model_launch(r, a)
     assert any("MTP" in k for k in r.env)
     assert fit.mtp_head_bytes(a) == HEAD_BYTES
+
+
+def test_one_rule_arms_a_block_from_a_config_or_a_models_args():
+    blk = {"config": "dspark_block_size"}
+    assert mtp.block_armed({"dspark_block_size": 4}, blk)
+    assert not mtp.block_armed({"dspark_block_size": 0}, blk)
+    assert not mtp.block_armed({}, blk)
+    assert mtp.block_armed(SimpleNamespace(dspark_block_size=4), blk)
+    assert not mtp.block_armed(SimpleNamespace(), blk)
+    model = SimpleNamespace(args=SimpleNamespace(dspark_block_size=4))
+    assert registry._block_on(model, blk)
+
+
+@pytest.mark.parametrize(("mt", "block", "head"), FAMILIES)
+def test_a_listing_flags_mtp_only_where_a_head_will_load(tmp_path, mt,
+                                                         block, head):
+    store = tmp_path / "store"
+    _artifact(store / "alone", {"model_type": mt}, block)
+    _artifact(store / "both", {"model_type": mt}, block, head)
+    rows = {f.name: f for f in find_models(extra=[store],
+                                           include_defaults=False)}
+    assert not rows["alone"].extra.get("mtp_head")
+    assert rows["both"].extra.get("mtp_head")
+    text = discover.render(list(rows.values()))
+    lines = {ln.split()[1]: ln for ln in text.splitlines()
+             if ln.split()[1:2] in (["alone"], ["both"])}
+    assert "[MTP]" not in lines["alone"] and "[MTP]" in lines["both"]

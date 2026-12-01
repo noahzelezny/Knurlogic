@@ -13,7 +13,7 @@ MCP, from the same functions.
   spawn.py        the `knurlogic serve` children the page and MCP start
   load_checks.py  what a model must pass before it loads (known, runnable, fits)
   doctor.py       `knurlogic doctor`: will this artifact run, and why not
-  drafting.py     `knurlogic mtp`: which artifacts on this machine can draft
+  drafting.py     `knurlogic mtp` and every listing's MTP flag: what can draft
   connect.py      `knurlogic connect`: how to point a client at a server
   menubar.py      the macOS menu-bar icon
 

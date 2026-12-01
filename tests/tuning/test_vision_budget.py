@@ -258,7 +258,8 @@ def test_the_models_listing_loads_no_artifact(tmp_path, monkeypatch):
     def boom(*a, **k):
         raise AssertionError("the listing loaded an artifact")
     monkeypatch.setattr("knurlogic.machine.artifact.Artifact.load", boom)
-    monkeypatch.setattr("knurlogic.machine.discover.find", lambda: rows)
+    monkeypatch.setattr("knurlogic.interfaces.drafting.find_models",
+                        lambda: rows)
     monkeypatch.setattr("knurlogic.interfaces.page.updates.flagged",
                         lambda paths: set())
     documents.forget_models()

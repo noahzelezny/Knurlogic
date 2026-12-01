@@ -30,6 +30,7 @@ from dataclasses import dataclass
 
 from knurlogic.engine import families
 from knurlogic.engine.model.trunk import text_model
+from knurlogic.engine.mtp._artifacts import block_armed
 
 
 @dataclass(frozen=True)
@@ -118,7 +119,7 @@ def _block_on(model, block: dict) -> bool:
     text = text_model(model)
     args = getattr(getattr(text, "model", None), "args", None) \
         or getattr(text, "args", None)
-    return int(getattr(args, block["config"], 0) or 0) > 0
+    return block_armed(args, block)
 
 
 def register(spec: FamilySpec, *, replace: bool = False) -> FamilySpec:

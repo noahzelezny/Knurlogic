@@ -112,11 +112,11 @@ def models_document(serving: str = "", flagged=None):
     """
     def handler(q: dict) -> dict:
         from knurlogic.engine.vision import registry as vision_registry
-        from knurlogic.machine import discover
+        from knurlogic.interfaces.drafting import find_models
         rescan = (q or {}).get("rescan", [""])[0] in ("1", "true", "yes")
         if _MODELS["rows"] is None or rescan:
             try:
-                _MODELS["rows"] = discover.find()
+                _MODELS["rows"] = find_models()
             except (OSError, ValueError, KeyError, AttributeError):
                 _MODELS["rows"] = []
         out = []

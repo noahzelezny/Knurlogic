@@ -38,6 +38,7 @@ def models(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] in ("add", "remove", "folders"):
         return folders(argv)
+    from knurlogic.interfaces.drafting import find_models
     from knurlogic.machine import discover
     from knurlogic.machine.memory import wired
     p = argparse.ArgumentParser(
@@ -58,8 +59,8 @@ def models(argv=None) -> int:
                    help="scan ONLY --path, not the tools' own stores")
     p.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
-    rows = discover.find(stores=a.store or None, extra=a.path,
-                         include_defaults=not a.only_path)
+    rows = find_models(stores=a.store or None, extra=a.path,
+                      include_defaults=not a.only_path)
     if a.servable:
         rows = [f for f in rows if f.servable]
     if a.json:

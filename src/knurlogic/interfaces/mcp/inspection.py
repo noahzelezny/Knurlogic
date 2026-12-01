@@ -211,11 +211,11 @@ def models(fits_only: bool = False, **_) -> dict[str, Any]:
     """Every model on this machine, with what can actually run."""
     from knurlogic.engine.model import thinking
     from knurlogic.engine.vision import registry as vision_registry
-    from knurlogic.machine import discover
+    from knurlogic.interfaces.drafting import find_models
     from knurlogic.machine.memory import wired
     avail = wired.load_budget()["bytes"]
     out = []
-    for f in discover.find():
+    for f in find_models():
         row = {"name": f.name, "path": str(f.path), "store": f.store,
                "size_gib": round(f.bytes_on_disk / GIB, 1),
                "model_type": f.model_type, "is_vq": f.is_vq,

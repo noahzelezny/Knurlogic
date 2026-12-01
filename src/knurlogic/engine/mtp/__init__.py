@@ -35,6 +35,7 @@ from ._artifacts import (
     SIDECAR_GLOB,
     Head,
     Status,
+    block_armed,
     find_head,
     graft_weights,
     status,
@@ -43,6 +44,6 @@ from ._artifacts import (
 
 __all__ = [
     "BUILT", "DECLARED", "GRAFTABLE", "NONE", "SIDECAR_GLOB",
-    "Head", "Status", "find_head", "graft_weights", "status",
+    "Head", "Status", "block_armed", "find_head", "graft_weights", "status",
     "unarmed_sidecars",
 ]

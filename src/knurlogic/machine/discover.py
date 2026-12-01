@@ -208,7 +208,7 @@ def _weights_bytes(d: Path, depth: int = 1) -> int:
 
 def _from_config_dir(d: Path, store: str) -> Found | None:
     """A directory that carries a config.json is an artifact we can read."""
-    from knurlogic.machine.artifact import Artifact, has_mtp_sidecar, name_of
+    from knurlogic.machine.artifact import Artifact, name_of
     try:
         a = Artifact.load(d)
     except (OSError, ValueError, AttributeError):
@@ -229,11 +229,7 @@ def _from_config_dir(d: Path, store: str) -> Found | None:
                       "this engine serves as one (an embedder, ASR or "
                       "vision-only tower)" if not_chat and size else
                       "config.json but no weight files -- an "
-                      "interrupted or evicted download"),
-                 # A built drafting head is a property of what is ON DISK, and
-                 # it sits outside the model glob -- so nothing else in a
-                 # listing would ever mention it.
-                 extra={"mtp_head": True} if has_mtp_sidecar(d) else {})
+                      "interrupted or evicted download"))
 
 
 def _from_gguf(d: Path, store: str, files: list) -> Found:
@@ -409,6 +405,7 @@ def render(rows: list, working_set_bytes: int = 0) -> str:
         if f.servable:
             if f.is_vq:
                 state += "  [VQ]"
+            # set by interfaces/drafting.find_models (the head that loads)
             if f.extra.get("mtp_head"):
                 state += "  [MTP]"
         L.append(f"{f.store:<12}{f.name[:43]:<44}{f.gib:>7.1f}G  {state}")

@@ -5,15 +5,31 @@ stdlib only). Surveying every model on the machine needs `machine.discover`,
 and the engine depends on nothing above it -- so the survey is here, beside
 the MCP `drafting` tool that answers the same question for an agent.
 
+`find_models` is discovery with that answer on each row: every listing
+asks it, so a listing's MTP flag is the head that loads.
+
 It lived in the engine until the reorganisation made the layering visible;
 it had been broken since mtp became a package (`from . import discover`
 stopped resolving) and nothing had run it.
 """
 from __future__ import annotations
 
-from knurlogic.engine.mtp import BUILT, DECLARED, GRAFTABLE, status
+from knurlogic.engine.mtp import BUILT, DECLARED, GRAFTABLE, find_head, status
 from knurlogic.machine import discover
 from knurlogic.machine.artifact import Artifact
+
+
+def find_models(stores=None, extra=(), include_defaults: bool = True) -> list:
+    """discover.find's models, each with `extra["mtp_head"]` set where a
+    drafting head will really load (engine/mtp find_head): the one place a
+    listing -- the page, the MCP, `models`, `doctor` -- learns it. Not in
+    machine/discover, which does not import the engine."""
+    rows = discover.find(stores=stores, extra=extra,
+                         include_defaults=include_defaults)
+    for f in rows:
+        if f.format == "mlx" and find_head(f.path) is not None:
+            f.extra["mtp_head"] = True
+    return rows
 
 
 def survey(rows) -> str:

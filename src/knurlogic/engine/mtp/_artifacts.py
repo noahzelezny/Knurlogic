@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import struct
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from knurlogic.engine.model import weight_files
 from knurlogic.machine.artifact import (
     MODEL_WEIGHTS_GLOB,
     MTP_HEAD_GLOB,
+    Artifact,
     safetensors_header,
 )
 from knurlogic.machine.units import GIB
@@ -109,28 +111,35 @@ def _header(f: Path) -> dict:
         return {}
 
 
+def block_armed(source, block: dict) -> bool:
+    """Does `source` switch the family's block drafter on? Its manifest
+    `config` key (dspark_block_size) > 0, read from a text config mapping
+    or from a loaded model's args object alike: the one rule
+    registry.load_head and find_head both apply."""
+    key = block["config"]
+    v = (source.get(key) if isinstance(source, Mapping)
+         else getattr(source, key, None))
+    try:
+        return int(v or 0) > 0
+    except (TypeError, ValueError):
+        return False
+
+
 def unarmed_sidecars(path) -> dict:
     """{sidecar name: why it will not load} for the block drafter sidecar
-    beside this artifact when its config.json does not arm it (the
-    manifest block's `config` key, read from text_config on a VL config,
-    absent or not > 0). registry.load_head refuses such a sidecar, so a
-    head beside it is the one that can draft. Empty for a family with no
-    block drafter or no head registered."""
+    beside this artifact when its config does not arm it (block_armed,
+    on text_config for a VL config). registry.load_head refuses such a
+    sidecar, so a head beside it is the one that can draft. Empty for a
+    family with no block drafter or no head registered."""
     try:
-        cfg = json.loads((Path(path) / "config.json").read_text())
+        cfg = Artifact.load(path).raw_config
     except (OSError, ValueError):
         return {}
     from knurlogic.engine import families
     head = families.build_maps()["heads"].get(cfg.get("model_type")) or {}
     blk = head.get("block")
-    if not blk or not (Path(path) / blk["sidecar_name"]).is_file():
-        return {}
-    text = cfg.get("text_config") or cfg
-    try:
-        armed = int(text.get(blk["config"]) or 0) > 0
-    except (TypeError, ValueError):
-        armed = False
-    if armed:
+    if (not blk or not (Path(path) / blk["sidecar_name"]).is_file()
+            or block_armed(cfg.get("text_config") or cfg, blk)):
         return {}
     return {blk["sidecar_name"]: f"{blk['sidecar_name']} is a block "
             f"drafter's sidecar, and this model's config has no "
