@@ -38,7 +38,7 @@ def _peers(answer=None, never=None, gone=None, stale=None):
     from types import SimpleNamespace
     return SimpleNamespace(
         all=lambda: [p for p in (answer, never, gone, stale) if p],
-        seen_by_peers=lambda: [],
+        seen_by_peers=list,
         self_problem=lambda: "",
     )
 
@@ -53,7 +53,7 @@ def _peer(name, host, *, state, last_seen, problem="", node=None):
 def _status(monkeypatch, peers):
     """status_fn with its slow/hardware bits swapped out; the nodes list."""
     monkeypatch.setattr(cooling, "limit_c", lambda: None)
-    monkeypatch.setattr(nodes.footprint, "memory_map", lambda: {})
+    monkeypatch.setattr(nodes.footprint, "memory_map", dict)
     monkeypatch.setattr(nodes.wired, "advise", lambda need=0: {"action": "ok"})
     monkeypatch.setattr(nodes.identity, "identity",
                         lambda: {"id": "me", "name": "Local"})
