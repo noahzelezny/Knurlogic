@@ -16,7 +16,9 @@
   block. Set `KNURLOGIC_MTP_CHAIN=k` (a developer setting, read at serve
   start; above 4 the server refuses to start). Unset or 1 is the one-token
   loop, unchanged. Prompt cache entries are the one-token head's: the
-  chained drafts are never kept in the head's cache.
+  chained drafts are never kept in the head's cache, and a chained run
+  reads and writes the same saved entries as the unchained head. A head
+  that cannot chain logs a warning and drafts one token a step.
 * Qwen3.5 / 3.6 MoE trunks (`qwen3_5`, `qwen3_5_moe`) serve a DSpark block
   drafter: with `dspark_block_size` in the config and
   `mtp-head-dspark.safetensors` beside the weights, a step drafts a block

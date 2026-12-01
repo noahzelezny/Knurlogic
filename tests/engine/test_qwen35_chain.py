@@ -253,8 +253,26 @@ def test_block_size_one_is_the_one_token_head_and_five_is_refused(
             chain_size()
     with pytest.raises(ValueError, match="KNURLOGIC_MTP_CHAIN"):
         registry.chained(head, CHAIN_MAX + 1)
+
+
+def test_a_head_that_cannot_chain_warns(caplog):
+    from knurlogic.engine.mtp import registry
     other = object()
-    assert registry.chained(other, 3) is other     # cannot chain
+    with caplog.at_level("WARNING", logger=registry.logger.name):
+        assert registry.chained(other, 3) is other
+    assert any(r.levelname == "WARNING" and "does not chain" in r.message
+               for r in caplog.records)
+
+
+def test_a_chained_head_keys_saved_entries_as_its_inner_head(monkeypatch):
+    from knurlogic.engine.mtp import binding, registry
+    from knurlogic.engine.prompt_cache import disk
+    _, head, _ = TB._tiny(512)
+    monkeypatch.setitem(binding.DRAFT, "on", True)
+    monkeypatch.setitem(binding.DRAFT, "head", head)
+    plain = disk.draft_of()
+    monkeypatch.setitem(binding.DRAFT, "head", registry.chained(head, 3))
+    assert disk.draft_of() == plain
 
 
 #: the one-token loop on the base branch (before chaining), drafting every

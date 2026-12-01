@@ -197,10 +197,15 @@ def key_id(key: dict) -> str:
 
 
 def draft_of() -> dict | None:
-    """The drafting head bound now ({head: class, block}), or None."""
+    """The drafting head bound now ({head: class, block}), or None. A
+    chained head (head_base.ChainHead) is its one-token head: its cache is
+    that head's, so the two share saved entries."""
     from knurlogic.engine.mtp import binding
+    from knurlogic.engine.mtp.head_base import ChainHead
     if binding.DRAFT.get("on") and binding.DRAFT.get("head") is not None:
         h = binding.DRAFT["head"]
+        if isinstance(h, ChainHead):
+            h = h.head
         return {"head": type(h).__module__ + ":" + type(h).__qualname__,
                 "block": int(getattr(h, "block_size", 0) or 0)}
     return None

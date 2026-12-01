@@ -135,7 +135,7 @@ def chained(head, size: int | None = None):
     if size == 1:
         return head
     if not hasattr(head, "chain_hidden"):
-        logger.info("KNURLOGIC_MTP_CHAIN=%d: %s does not chain; drafting "
+        logger.warning("KNURLOGIC_MTP_CHAIN=%d: %s does not chain; drafting "
                     "with it as it is", size, type(head).__name__)
         return head
     return ChainHead(head, size)
