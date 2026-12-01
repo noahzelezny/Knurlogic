@@ -249,8 +249,9 @@ started on. Causal: no position's tensors depend on a later one, and the scan
 steps in order, so nothing is projected or convolved again and the result is
 the state a `keep`-wide forward computes
 (tests/engine/test_qwen35_rollback.py: equal to a fresh forward of the kept
-tokens). A right-padded forward (`cache.lengths`, a prefill) records that
-it cannot be rebuilt, and the caller restores and replays. A forward whose
+tokens). A right-padded forward (`cache.lengths`, a prefill) and any forward
+after the first since the snapshot are noted with nothing held for them: the
+list cannot be rebuilt, and the caller restores and replays. A forward whose
 cache carries no `spec` -- every plain forward, and
 every family that is not `cache_semantics="record"` -- is unchanged.
 Why: a Qwen cache list could not be left at a prefix of a verify, so a

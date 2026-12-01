@@ -71,7 +71,7 @@ from .batch_loop import (
     pick,
     row_key,
 )
-from .caches import release, rollback, snapshot
+from .caches import forget, release, rollback, snapshot
 from .sampling import rejection_correct
 
 logger = logging.getLogger(__name__)
@@ -200,7 +200,10 @@ class BlockBatch(MTPBatch):
             if drafting and pre is None:
                 pre = (d, None)
         self._note_regime(drafting, B)
-        out = self._block_step(B, pre) if drafting else self._plain_step()
+        try:
+            out = self._block_step(B, pre) if drafting else self._plain_step()
+        finally:
+            forget(self.cache)       # a step that raised mid-verify
         n = sum(len(rs.tokens) for rs in out)
         sec = self._clock() - t0
         self._record_cost(B, drafting, sec, n)

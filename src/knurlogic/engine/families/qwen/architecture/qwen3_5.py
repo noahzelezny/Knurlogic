@@ -536,11 +536,12 @@ class GatedDeltaNet(nn.Module):
         # positions: no projection and no conv runs again
         spec = getattr(cache, "spec", None)
         if spec is not None:
-            # a right-padded forward (`lengths`) is a prefill, never a
-            # verify: recorded as one no prefix can be rebuilt of
-            spec.fed.append((S, None if cache.lengths is not None else
-                             self._prefix_state(conv_input, q, k, v, a, b,
-                                                state, mask)))
+            # only the first forward since the snapshot can be rolled back
+            # to, and a right-padded one (`lengths`: a prefill, never a
+            # verify) cannot: any other is noted with nothing held for it
+            first = not spec.fed and cache.lengths is None
+            spec.fed.append((S, self._prefix_state(
+                conv_input, q, k, v, a, b, state, mask) if first else None))
 
         # knurlogic vendored edit 8: beta and g in the reference's precision
         out, state = gated_delta(

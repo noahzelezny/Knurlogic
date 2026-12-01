@@ -36,7 +36,7 @@ from knurlogic.engine.probe.stop import AutoStop
 from knurlogic.engine.split.marker import chunk_done, chunk_start
 from knurlogic.tuning import knobs
 
-from .caches import position, release, restore, rollback, snapshot
+from .caches import forget, position, release, restore, rollback, snapshot
 from .sampling import Distribution, Keys, rejection_correct
 from .seed import seed_head
 
@@ -799,7 +799,11 @@ class MTPBatch:
             if drafting and pre is None:
                 pre = (self._live(B), d2, [None] * B)
         self._note_regime(drafting, B)
-        out = self._plain_step() if not drafting else self._draft_step(B, pre)
+        try:
+            out = (self._plain_step() if not drafting
+                   else self._draft_step(B, pre))
+        finally:
+            forget(self.cache)       # a step that raised mid-verify
         self._record_cost(B, drafting, self._clock() - t0,
                           sum(len(rs.tokens) for rs in out))
         return out
@@ -880,33 +884,30 @@ class MTPBatch:
             # B2: rank 0's verdicts drive every rank's rollback and replay
             ok_flags, t2, cut = self.coord.b2(ok_flags, t2, B, cut)
 
-        n_live = sum(live)
-        if n_live:
-            frac = sum(int(ok_flags[i]) for i in range(B) if live[i]) / n_live
-            self.acc_est = 0.9 * self.acc_est + 0.1 * frac
-        for i in range(B):
-            if live[i]:
-                self.steps[i] += 1
-                self.accepted[i] += int(ok_flags[i])
-
         if cut:
             # t1 alone commits: back to before the verify, and a plain
             # step whose next tokens are the t2s (each the target's token
             # at that position: accepted, corrected or its own)
+            self._tally(live, ok_flags)
             restore(self.cache, csnap)
             return self._plain_step(then=t2)
 
         # --- rollback if anyone rejected: t1 stays, t2 is fed ------------
         if all(ok_flags):
+            self._tally(live, ok_flags)
             release(self.cache, csnap)
         else:
             h_v = self.get_h() if self.any_drafting else None
             if rollback(self.cache, csnap, 1, trim=self.record_caches):
                 # the caches hold t1 and the verify's first position is
                 # t1's: its logits and hidden state are a plain step's, so
-                # t1 commits with no forward and t2 goes first next step
+                # t1 commits with no forward and t2 goes first next step.
+                # No draft committed: a row that accepted feeds its t2 as
+                # the next step's t1, and it is not counted as accepted
+                self._tally(live, [False] * B)
                 return self._commit_t1(
                     lg2[:, 0], None if h_v is None else h_v[:, :1], t2)
+            self._tally(live, ok_flags)
             lg2 = self.model(mx.stack([self.t1, t2], axis=1),
                              cache=self.cache, **pos2)
 
@@ -954,6 +955,18 @@ class MTPBatch:
         self.t1 = t_next
         self.row_t1 = row_t1
         return out
+
+    def _tally(self, live, landed) -> None:
+        """Count one drafting step for every live row, and its draft as
+        accepted where `landed`: accepted AND committed by this step."""
+        n_live = sum(live)
+        if n_live:
+            frac = sum(int(ok) for ok, on in zip(landed, live) if on) / n_live
+            self.acc_est = 0.9 * self.acc_est + 0.1 * frac
+        for i, on in enumerate(live):
+            if on:
+                self.steps[i] += 1
+                self.accepted[i] += int(landed[i])
 
     def _verdicts(self, B: int, live, d2, qs, lg2, judge: bool):
         """Each row's verdict on its draft from the verify's first logits.

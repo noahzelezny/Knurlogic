@@ -364,6 +364,15 @@ def rollback(caches, snaps, keep: int, *, trim: bool = False) -> bool:
     return True
 
 
+def forget(caches) -> None:
+    """Drop any Recording still on these caches: a step that raised between
+    its snapshot and its rollback / restore / release would leave them
+    recording, and every later forward noted on them."""
+    for c in caches:
+        if getattr(c, "spec", None) is not None:
+            c.spec = None
+
+
 def release(caches, snaps) -> None:
     """Keep everything fed since the snapshot (every draft accepted): a
     recording cache stops recording."""

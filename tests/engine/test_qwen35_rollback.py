@@ -279,3 +279,56 @@ def test_a_rejected_draft_commits_without_another_forward(vocab, monkeypatch):
     assert TB._run(gen, prompts, 60) == plain
     assert rolled and all(rolled)
     assert 2 in forwards
+
+
+def test_a_step_that_raises_leaves_nothing_recording(monkeypatch):
+    """A verify that fails (the generator fails its rows and carries on)
+    must not leave a Recording on a cache: every later forward would be
+    noted on it."""
+    from knurlogic.engine.mtp.batch_generator import MTPBatchGenerator
+    monkeypatch.setenv("KNURLOGIC_MTP_BATCH_MAX_ROWS", "8")
+    model, head, prompts = TB._tiny(8)
+    gen = MTPBatchGenerator(model, head, stats={}, prefill_step_size=16)
+    trunk, seen = gen._batch.model, []
+
+    def failing(ids, **kw):
+        if ids.shape[1] == 2 and not seen:
+            trunk(ids, **kw)
+            seen.extend(gen._batch.cache)
+            assert any(getattr(c, "spec", None) is not None for c in seen)
+            raise RuntimeError("the verify failed")
+        return trunk(ids, **kw)
+    gen._batch.model = failing
+    gen.insert(prompts[:1], max_tokens=[8])
+    for _ in range(6):
+        gen.next()
+        if seen:
+            break
+    gen.close()
+    assert seen and all(getattr(c, "spec", None) is None for c in seen)
+
+
+def test_a_draft_counts_as_accepted_only_when_it_commits(monkeypatch):
+    """Three rows at vocab 8, where drafts are often accepted: when one
+    row rejects, the batch rolls back to t1 and every row's t2 is fed
+    again as a plain token, so a row's accepted count is its tokens
+    emitted from a draft (one more at most: a step cut at its last
+    token)."""
+    from knurlogic.engine.mtp.batch_generator import MTPBatchGenerator
+    monkeypatch.setenv("KNURLOGIC_MTP_BATCH_MAX_ROWS", "8")
+    model, head, prompts = TB._tiny(8)
+    gen = MTPBatchGenerator(model, head, stats={}, prefill_step_size=16)
+    step, drafted, counted = gen._batch.step, {}, {}
+
+    def watched():
+        out = step()
+        for rs in out:
+            drafted[rs.uid] = drafted.get(rs.uid, 0) + sum(
+                e.from_draft for e in rs.tokens)
+            counted[rs.uid] = rs.accepted
+        return out
+    gen._batch.step = watched
+    TB._run(gen, prompts, 60)
+    assert len(counted) == 3 and sum(drafted.values()) > 0
+    for uid, n in counted.items():
+        assert drafted[uid] <= n <= drafted[uid] + 1, (uid, n, drafted[uid])

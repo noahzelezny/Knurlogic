@@ -124,7 +124,10 @@ def test_greedy_drafting_is_the_plain_steps_token_for_token(
     draft = _run(MTPBatchGenerator(model, head, stats=stats,
                                    prefill_step_size=4), prompts, 24)
     assert stats["steps"] > 0
-    if guess:
+    if guess and len(prompts) == 1:
+        # a draft counts as accepted when it commits, and a batch commits
+        # its drafts only on a step every row accepted: these three rows
+        # never all do at once (test_batch_drafting's vocab-8 batch does)
         assert stats["accepted"] > 0
     assert draft == plain
     assert all(len(t) == 24 for t in draft)
