@@ -19,13 +19,12 @@ Design: docs/design/server.md (memory guard), docs/design/memory-pacing.md.
 from __future__ import annotations
 
 import logging
-import math
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from knurlogic.machine.units import GIB, gib
-from knurlogic.tuning import fit
+from knurlogic.tuning import fit, transients
 
 if TYPE_CHECKING:
     from knurlogic.engine.runtime.executor import LocalExecutor
@@ -45,9 +44,6 @@ PRESSURE_BYTES = GIB
 #: how often that is read (a task_info call; on the scheduler thread)
 PRESSURE_EVERY_S = 5.0
 
-#: a prefill step's transient is read off a line in context x chunk, in
-#: units of this chunk (so x reads in tokens of context at chunk 512)
-UNIT_CHUNK = 512
 #: the smallest prefill chunk an admission is shrunk to before it waits
 MIN_CHUNK = 128
 
@@ -127,6 +123,9 @@ class MemoryGuard:
     prefill_step_size: int
     working_set: int | None
     _tx: dict
+    #: (model folder, identity, variant) _tx is saved under
+    #: (Scheduler._load_lines); None: no model, or one without an identity
+    _tx_home: tuple[str, str, str] | None = None
     _chunk_pick: int | None
     _chunk_of: dict[int, int]
     _gpu_in_use: Callable[[], int] | None
@@ -310,17 +309,9 @@ class MemoryGuard:
         return max(dec, self._line("prefill", self._prefill_x(ctx, chunk)))
 
     def _prefill_x(self, ctx: int, chunk: int) -> int:
-        """The prefill line's key: the context a chunk's temporaries span
-        (the model's `prefill_span`, else all of it) x chunk / UNIT_CHUNK.
-        GLM-5.3's latent prefill reads at most index_topk keys a query: keyed
-        by the whole context, one 2.7k-token warm-up carried in proportion
-        refused a 339k-token prompt even at chunk 128."""
-        span = self._span_fn()
-        try:
-            c = int(span(ctx)) if span is not None else ctx
-        except Exception:  # a model's hint must never fail the guard
-            c = ctx
-        return c * int(chunk) // UNIT_CHUNK
+        """The prefill line's key at this model's prefill span
+        (tuning/transients.prefill_x)."""
+        return transients.prefill_x(ctx, chunk, self._span_fn())
 
     def _span_fn(self):
         """The served model's prefill_span, wherever the wrappers put it
@@ -337,33 +328,9 @@ class MemoryGuard:
         return self._span
 
     def _line(self, kind: str, x: int) -> int:
-        """The measured `kind` transients read at x: between two samples,
-        the line between them; past the longest, the line through the
-        shortest and longest carried on (once they are 8192 apart and
-        rising, else in proportion to x); below the shortest, the larger
-        of that first segment and the proportion. With one sample, in
-        proportion to x -- the safe side; a shrinking chunk is what makes a
-        long prompt fit then, not a guessed slope. Never under a sample
-        at or below x. 0 until measured."""
-        pts = sorted(self._tx.get(kind, {}).values())
-        if not pts or x <= 0:
-            return 0
-        (x0, y0), (x1, y1) = pts[0], pts[-1]
-        if len(pts) == 1:
-            est = y0 * x / x0
-        elif x <= x0:
-            xb, yb = pts[1]
-            est = max(y0 * x / x0, y0 + (yb - y0) * (x - x0) / (xb - x0))
-        elif x >= x1:
-            slope = ((y1 - y0) / (x1 - x0) if x1 - x0 >= 8192 and y1 > y0
-                     else y1 / x1)
-            est = y1 + slope * (x - x1)
-        else:
-            k = next(i for i, (px, _) in enumerate(pts) if px >= x)
-            (xa, ya), (xb, yb) = pts[k - 1], pts[k]
-            est = ya + (yb - ya) * (x - xa) / (xb - xa)
-        seen = max((py for px, py in pts if px <= x), default=0)
-        return max(int(est), seen, 0)
+        """The measured `kind` transients read at x
+        (tuning/transients.line); 0 until measured."""
+        return transients.line(self._tx.get(kind, {}), x)
 
     def _limit(self, extra: int = 0, chunk: int | None = None) -> int:
         """Active bytes a step may start at: the working set less what
@@ -403,12 +370,10 @@ class MemoryGuard:
         kind = "decode" if chunk is None else "prefill"
         x = ctx if chunk is None else self._prefill_x(ctx, chunk)
         grew = spike > self._line(kind, x) * 1.25 and spike > GIB // 4
-        if ctx >= 1024 and spike > 0 and x > 0:
-            # one sample per eighth of a doubling of x, the largest kept
-            pts = self._tx.setdefault(kind, {})
-            b = int(math.log2(x) * 8)
-            if b not in pts or spike > pts[b][1]:
-                pts[b] = (x, spike)
+        if ctx >= 1024 and spike > 0 and x > 0 \
+                and transients.record(self._tx.setdefault(kind, {}), x, spike) \
+                and self._tx_home is not None:
+            transients.save(*self._tx_home, self._tx)
         if grew:
             logger.info("a %s step's transient measured at %.2f GiB over "
                         "%d tokens of context%s", kind, spike / GIB, ctx,

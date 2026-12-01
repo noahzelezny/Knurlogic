@@ -678,6 +678,56 @@ def test_what_was_measured_goes_with_the_model():
     assert s._kv is None          # /m/b has no config to seed from
 
 
+def test_a_reload_starts_from_the_lines_this_model_measured(
+        tmp_path, monkeypatch):
+    """A prefill measured near 152k tokens is saved and read back at the
+    next load of the same weights: the guard predicts near it, not the
+    proportion of the reload's one warm-up sample (48 GiB). Another
+    model's identity sees nothing."""
+    import mlx.core as mx
+
+    from knurlogic.engine.runtime.scheduler import Command, Scheduler
+    from knurlogic.machine.units import GIB
+    from knurlogic.tuning import transients
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr(transients._DISK, "file", None)
+    monkeypatch.setattr("knurlogic.machine.artifact.identity",
+                        lambda p: "id-" + Path(p).name)
+
+    class H:
+        state, path, error, kv_bits = "ready", "", "", None
+
+        def load(self, p, **k):
+            self.path = p
+    s = Scheduler(H())
+    s._active = lambda: 0
+
+    def step(ctx, nbytes):
+        monkeypatch.setattr(mx, "get_peak_memory", lambda: nbytes)
+        s._measure(0, ctx, 2048)
+
+    def load(path):
+        c = Command("load", path)
+        s._commands.put(c)
+        s._do_commands()
+        assert c.error == ""
+    for m in "ab":
+        (tmp_path / m).mkdir()
+    a = str(tmp_path / "a")
+    load(a)
+    step(2733, int(1.72 * GIB))
+    step(150_000, 4 * GIB)
+    load(str(tmp_path / "b"))                  # flushes a's lines
+    assert s._tx == {"decode": {}, "prefill": {}}
+    monkeypatch.setattr(transients._DISK, "file", None)   # a new process
+    load(a)
+    step(2733, int(1.72 * GIB))                # the warm-up after reload
+    x = s._prefill_x(152_839, 2048)
+    assert 4 * GIB <= s._line("prefill", x) < int(4.2 * GIB)
+    step(152_839, 5 * GIB)                     # this load still ratchets
+    assert s._line("prefill", x) >= 5 * GIB
+
+
 def test_the_spike_is_what_the_step_did_not_keep():
     """An admission's KV is growth; only the peak above where the step
     ENDED is transient."""

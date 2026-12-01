@@ -175,7 +175,7 @@ def _room(f, ws: int):
         return None
     try:
         cfg = json.loads((Path(f.path) / "config.json").read_text())
-        return room_for(f.bytes_on_disk, cfg, ws)
+        return room_for(f.bytes_on_disk, cfg, ws, path=f.path)
     except (OSError, ValueError, KeyError, AttributeError, TypeError):
         return None
 
@@ -625,7 +625,7 @@ def preview(path: str, tune: str, working_set_gib=None,
         # un-overlaid form.
         "room": room_for(a.bytes_on_disk,
                          context_window.with_long_context(a.raw_config, lc),
-                         ws, kv_bits=bits),
+                         ws, kv_bits=bits, path=a.path),
         "kv_bits": bits,
         "preview": True,
         # what the Load model toggles free: the MTP head, and vision's

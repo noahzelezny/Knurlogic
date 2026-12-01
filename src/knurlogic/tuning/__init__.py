@@ -18,6 +18,8 @@ be, and why.
   fit.py             the memory arithmetic: KV per token, margins, room,
                      vision and MTP bytes, the single-Mac fit check, the
                      prompt cache's size
+  transients.py      a step's measured transient lines (read by the
+                     memory guard and the fit) and their file per model
   resolve.py         an artifact + a memory budget -> the environment and
                      argv to run it with, and a note for every decision
   tensor_split.py    the tensor split's arithmetic and refusals

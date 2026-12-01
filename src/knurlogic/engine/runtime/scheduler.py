@@ -32,7 +32,7 @@ from knurlogic.machine.memory.pressure import (
     own_compressed_bytes,
     system_pressure_level,
 )
-from knurlogic.tuning import knobs
+from knurlogic.tuning import knobs, transients
 
 from . import prompt as P
 from .control_tokens import control_machine
@@ -260,8 +260,8 @@ class Scheduler(MemoryGuard, PromptCacheCommands):
         #: measured step transients (bytes above the active memory the
         #: step started and ended at), two lines (_transient): "decode"
         #: keyed by the context the step spans, "prefill" by context x
-        #: chunk / UNIT_CHUNK; each {bucket: (x, bytes)}
-        self._tx: dict = {"decode": {}, "prefill": {}}
+        #: chunk / UNIT_CHUNK; each {bucket: (x, bytes)} (tuning/transients)
+        self._tx: dict = transients.empty()
         #: the chunk _make_room fitted the prompt being admitted at, and
         #: each row not yet prefilled's (set on the engine before its step)
         self._chunk_pick: int | None = None
@@ -676,13 +676,14 @@ class Scheduler(MemoryGuard, PromptCacheCommands):
                 # (a 35B's slope admitting a 397B's prompt is the abort the
                 # guard exists for)
                 self._kv, self._samples = None, {}
-                self._tx = {"decode": {}, "prefill": {}}
+                self._load_lines(None)
                 self._chunk_of = {}
                 if c.kind == "load":
                     self.host.load(c.path,
                                    executes_artifact_code=c.executes)
                     self._kv = _kv_from_config(
                         c.path, getattr(self.host, "kv_bits", None))
+                    self._load_lines(c.path)
                 else:
                     self.host.unload()
                 if self.host.state != "ready":
@@ -692,6 +693,26 @@ class Scheduler(MemoryGuard, PromptCacheCommands):
                     self._waiting.clear()
             finally:
                 c.done.set()
+
+    def _load_lines(self, path: str | None) -> None:
+        """Start the guard's transient lines from what the model at `path`
+        measured in earlier loads (tuning/transients), so one warm-up
+        sample is not carried in proportion to a long prompt; new samples
+        still ratchet them and are saved under the same key. None: the
+        model going -- its lines written now, none kept."""
+        from knurlogic.machine.artifact import identity
+        if self._tx_home is not None:
+            transients.flush()
+        self._tx, self._tx_home = transients.empty(), None
+        if not path or not (ident := identity(path)):
+            return
+        link = getattr(self.tensor, "link", None)
+        var = transients.variant(
+            getattr(self.host, "kv_bits", None),
+            int(getattr(link, "rank", 0) or 0),
+            int(getattr(self.tensor, "world", 1) or 1))
+        self._tx_home = (path, ident, var)
+        self._tx = transients.load(path, ident, var)
 
     def _window(self) -> tuple:
         """(KNURLOGIC_CONTEXT_LENGTH or 0, the context window _insert

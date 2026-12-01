@@ -4,12 +4,16 @@ serve start does not redo work whose inputs have not changed.
 Loaded once per process (per cache dir); new entries are written once,
 after a short quiet spell (a /models.json build writes once, not per model),
 by temp file + rename -- page and serve may both write, last writer wins and
-the entries are idempotent. A corrupt or unreadable file is ignored. Keys
+the entries are idempotent. A corrupt or unreadable file is ignored, with
+one log line. Keys
 are paths: a flush prunes the ones that no longer exist."""
+import logging
 import threading
 from pathlib import Path
 
 from knurlogic.machine import files
+
+logger = logging.getLogger(__name__)
 
 #: seconds of quiet before new entries are written
 DELAY = 1.0
@@ -40,11 +44,14 @@ class DiskCache:
         """The live dict; call with the lock held."""
         f = self.path()
         if self.file != f:
-            data = {}
-            if f is not None:
-                data = {k: v for k, v in files.read_json(f, {}).items()
-                        if isinstance(v, list) and len(v) == 2
-                        and self.valid(v[1])}
+            doc = files.read_json(f) if f is not None else None
+            if not isinstance(doc, dict):
+                if f is not None and f.exists():
+                    logger.warning("ignoring unreadable cache file %s", f)
+                doc = {}
+            data = {k: v for k, v in doc.items()
+                    if isinstance(v, list) and len(v) == 2
+                    and self.valid(v[1])}
             self.file, self.data = f, data
         return self.data
 

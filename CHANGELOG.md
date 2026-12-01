@@ -81,6 +81,12 @@
   (`KNURLOGIC_CONTEXT_LENGTH`) or, with `KNURLOGIC_LONG_CONTEXT=yarn`, the
   trained window times the YaRN factor; and the room a fit or a preview
   reports is counted at the launch's KV precision in that window.
+* The memory guard's measured step transients are saved per model (its
+  weights, KV precision and rank) and read back at the next load, so a
+  long prompt right after a reload is sized from what was measured instead
+  of one warm-up sample carried in proportion (which halved the prefill
+  chunk of a 153k-token re-read); the room a fit reports counts the
+  prefill transient once one is saved.
 
 ### Page
 

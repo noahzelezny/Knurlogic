@@ -133,7 +133,7 @@ def fit(artifact: str = "", draft: bool = True, vision: bool = True,
         # long context is on)
         "room": room_for(holds, context_window.with_long_context(
             a.raw_config, launch.get("long_context")),
-            kv_bits=launch.get("kv_bits")),
+            kv_bits=launch.get("kv_bits"), path=a.path),
         "available_now_gib": round(b["available_bytes"] / GIB, 1),
         "working_set_gib": round(b["working_set_bytes"] / GIB, 1),
         "allowance_gib": round(b.get("allowance_bytes", 0) / GIB, 1),

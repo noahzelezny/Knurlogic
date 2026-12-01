@@ -53,7 +53,7 @@ def run(path: str, working_set_gib: float, profile: str | None,
              if ws else "   working set UNKNOWN"))
     if ws and a.bytes_on_disk < ws:
         from knurlogic.tuning.fit import room_for
-        room = room_for(a.bytes_on_disk, a.raw_config, ws)
+        room = room_for(a.bytes_on_disk, a.raw_config, ws, path=a.path)
         print(f"  room     {room['text']}"
               + ("   SMALL: little to talk in" if room["small"] else ""))
     if a.is_vq:

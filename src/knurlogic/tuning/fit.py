@@ -13,7 +13,7 @@ from collections.abc import Sequence
 
 from knurlogic.machine.artifact import Artifact, safetensors_header
 from knurlogic.machine.units import GIB, gib
-from knurlogic.tuning import context_window, measured
+from knurlogic.tuning import context_window, measured, transients
 
 
 def expert_transient_bytes_per_unit(artifact: Artifact):
@@ -398,7 +398,7 @@ def single_fit(artifact: Artifact, budget_bytes: int, draft: bool = True,
 
 
 def context_room(working_set_bytes: int, weights_bytes: int,
-                 cfg: dict, kv_bits=None) -> dict:
+                 cfg: dict, kv_bits=None, lines: dict | None = None) -> dict:
     """What a model that fits leaves for its conversations: the working set
     (or allowance) less the weights less the step margin, and about how
     many tokens of context that is at the model's KV bytes per token --
@@ -407,7 +407,10 @@ def context_room(working_set_bytes: int, weights_bytes: int,
     Why it is said at all: GLM-5.3 2.7bpw "fits" a 128 GB M4 Max and
     leaves about 6 GiB, where four long agent conversations cannot run.
     A fit that leaves no room to talk is not much of a fit.
-    `small` is under a fifth of the model's own window, or under 2 GiB."""
+    `small` is under a fifth of the model's own window, or under 2 GiB.
+    `lines`: the transients this model measured in earlier loads
+    (tuning/transients); with a prefill line, the tokens are those whose
+    KV plus one prefill step at the family's chunk fit in what is left."""
     cfg = cfg or {}
     tc = cfg.get("text_config") or cfg
     per, why = kv_bytes_per_token(tc, kv_bits)
@@ -419,6 +422,9 @@ def context_room(working_set_bytes: int, weights_bytes: int,
     margin = step_margin(ws)
     left = max(ws - int(weights_bytes) - margin, 0)
     tokens = left // per if per else 0
+    prefill = (lines or {}).get("prefill")
+    if tokens and prefill:
+        tokens = _tokens_beside(left, per, prefill, _prefill_chunk(cfg, tc))
     small = left < 2 * GIB or bool(per and window and tokens < window / 5)
     # the step margin is kept free like a rank's (rank_margin): weights that
     # fill the budget "fit" only until the first request swaps
@@ -430,16 +436,38 @@ def context_room(working_set_bytes: int, weights_bytes: int,
             "text": room_text(left, tokens, per)}
 
 
+def _prefill_chunk(cfg: dict, tc: dict) -> int:
+    """The family's prefill chunk (measured.prefill_chunk_for)."""
+    mt = tc.get("model_type") or cfg.get("model_type") or ""
+    return measured.prefill_chunk_for(mt)[0]
+
+
+def _tokens_beside(left: int, per: int, prefill: dict, chunk: int) -> int:
+    """The most tokens t with t x per + the prefill line at t (chunk
+    `chunk`) within `left`: the line rises with t, so a bisection."""
+    lo, hi = 0, left // per
+    while lo < hi:
+        t = (lo + hi + 1) // 2
+        need = t * per + transients.line(
+            prefill, transients.prefill_x(t, chunk))
+        lo, hi = (t, hi) if need <= left else (lo, t - 1)
+    return lo
+
+
 def room_for(weights_bytes: int, cfg: dict,
-             working_set_bytes: int | None = None, kv_bits=None) -> dict:
+             working_set_bytes: int | None = None, kv_bits=None,
+             path=None) -> dict:
     """`context_room` against THIS machine: its GPU working set under the
     knurlogic allowance. Not memory available now -- what other programs
     hold today comes and goes; the working set is what the scheduler's
-    guard will count against for the life of the load."""
+    guard will count against for the life of the load. `path`: the model
+    folder, whose saved transient lines (tuning/transients) are counted."""
     if working_set_bytes is None:
         from knurlogic.machine.memory import allowance, wired
         working_set_bytes = allowance.cap(wired.detected_working_set_bytes())
-    return context_room(working_set_bytes, weights_bytes, cfg, kv_bits)
+    lines = transients.for_model(path, kv_bits) if path else None
+    return context_room(working_set_bytes, weights_bytes, cfg, kv_bits,
+                        lines)
 
 
 def kv_layer_weights(tc: dict) -> list:
