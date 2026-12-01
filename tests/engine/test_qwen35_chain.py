@@ -238,8 +238,8 @@ def test_block_size_one_is_the_one_token_head_and_five_is_refused(
     from knurlogic.engine.mtp import registry
     from knurlogic.engine.mtp.batch_loop import MTPBatch
     from knurlogic.engine.mtp.block_loop import chain_size
-    from knurlogic.tuning.knobs import MTP_CHAIN_MAX as CHAIN_MAX
     from knurlogic.engine.mtp.head_base import ChainHead
+    from knurlogic.tuning.knobs import MTP_CHAIN_MAX as CHAIN_MAX
     model, head, _ = TB._tiny(512)
     monkeypatch.delenv("KNURLOGIC_MTP_CHAIN", raising=False)
     assert chain_size() == 1 and registry.chained(head) is head
