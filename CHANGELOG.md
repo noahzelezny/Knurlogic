@@ -9,6 +9,9 @@
   `mtp-head-dspark.safetensors` beside the weights, a step drafts a block
   and verifies it in one forward. The sidecar is trained by VQ Lab; a
   sidecar that disagrees with the config is refused with both sides named.
+* A prompt-cache entry stored before the drafting head was loaded keeps its
+  trunk hit and that row runs without drafting, instead of prefilling the
+  whole prompt again (a 95k-token session re-prefilled for 132 s).
 
 ### Prompt cache
 

@@ -244,6 +244,67 @@ def test_checkpoint_restore_can_fail(monkeypatch):
     assert gen._counters.prompt_tokens == len(sys_ + user + next_b)
 
 
+
+# --- an entry with no head cache -----------------------------------------------
+
+def _restore(head_part, monkeypatch, restored=True):
+    """A request restored from a finished row's entry (its head cache kept
+    when `head_part`, dropped as if stored before the head was loaded), or
+    offered no entry unless `restored`: (tokens, prompt tokens prefilled,
+    the row's drafts flag, a fresh greedy run's tokens, new tokens)."""
+    import copy
+
+    from knurlogic.engine.mtp import batch_generator as bg
+    model, head, sys_, user, _, next_b = _turns()
+    got = {}
+    _run(bg.MTPBatchGenerator(model, head, prefill_step_size=16),
+         [sys_ + user], 1,
+         on_finish=lambda r: got.update(entry=r.prompt_cache,
+                                        key=r.all_tokens))
+    n_trunk = len(model.make_cache())
+    entry = got["entry"] if head_part else got["entry"][:n_trunk]
+    flags = []
+    real = bg.admit
+
+    def spy(*a, **k):
+        flags.append(a[4].drafts)
+        return real(*a, **k)
+
+    monkeypatch.setattr(bg, "admit", spy)
+    gen = bg.MTPBatchGenerator(model, head, prefill_step_size=16)
+    prompt = list(got["key"]) + next_b
+    if restored:
+        toks, _ = _drive(gen, [next_b], 20, cache=copy.deepcopy(entry),
+                         prefix=got["key"])
+    else:
+        toks, _ = _drive(gen, [prompt], 20)
+    fresh, _ = _drive(bg.MTPBatchGenerator(model, head, prefill_step_size=16),
+                      [prompt], 20)
+    return toks, gen._counters.prompt_tokens, flags[0], fresh, len(next_b)
+
+
+def test_a_headless_entry_keeps_its_trunk_hit_and_does_not_draft(monkeypatch):
+    """An entry saved before the head was loaded used to be thrown away
+    whole (a 95k-token session re-prefilled for 132 s): the trunk hit is
+    kept, the row runs plain, and it emits what a fresh run emits."""
+    toks, prefilled, drafts, fresh, n_new = _restore(False, monkeypatch)
+    assert prefilled == n_new and drafts is False
+    assert toks == fresh
+
+
+def test_an_entry_with_an_aligned_head_still_drafts(monkeypatch):
+    toks, prefilled, drafts, fresh, n_new = _restore(True, monkeypatch)
+    assert prefilled == n_new and drafts is True
+    assert toks == fresh
+
+
+def test_no_entry_with_a_head_still_drafts(monkeypatch):
+    """The guard: the headless fallback must not turn drafting off for a
+    request that had no cache hit at all."""
+    _, prefilled, drafts, _, n_new = _restore(False, monkeypatch, False)
+    assert prefilled > n_new and drafts is True
+
+
 # --- a failed admission fails its request, not the server ----------------------
 
 def test_a_failed_admission_fails_only_its_request(monkeypatch):

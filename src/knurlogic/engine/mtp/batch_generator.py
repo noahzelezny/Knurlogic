@@ -385,6 +385,10 @@ class MTPBatchGenerator(BatchGenerator):
         if len(prefix) > 0 and hit == 0:
             logger.info("prompt cache entry at %d/%d tokens has no aligned "
                         "head cache; prefilling from scratch", len(prefix), n)
+        elif hit and self._head is not None and not drafts and vis is None:
+            logger.info("prompt cache entry at %d/%d tokens has no head "
+                        "cache; trunk hit kept; row runs without drafting",
+                        hit, n)
         sampling = dict(sampling_of(sampler) or {})
         seed = sampling.pop("seed", None)
         # a ring's own seed does not pin drafting (Keys.pins)
@@ -505,10 +509,9 @@ class MTPBatchGenerator(BatchGenerator):
                 # head cache discards EVERY prefix hit on gemma (a
                 # 509-token shared system prompt re-prefilled on each
                 # request).
-                drafts = self._head is not None
-                trunk, hcache, hit = split_pool_entry(
-                    entry, self._n_trunk, drafts=drafts, hit_len=hit_len,
-                    replay=replay)
+                trunk, hcache, hit, drafts = self._entry_or_trunk(
+                    entry, hit_len, may_draft=self._head is not None,
+                    replay=replay, stale_head_keeps_trunk=False)
             else:
                 trunk, hcache, hit, drafts = self._vision_entry(
                     entry, prompt, hit_len, replay=replay)
@@ -552,11 +555,30 @@ class MTPBatchGenerator(BatchGenerator):
                            "prefilling from scratch", hit_len)
             return [], None, 0, False
         img_new = K.has_image(key[hit_len:]) if hit_len else True
-        if self._head is not None and not img_new:
+        return self._entry_or_trunk(
+            entry, hit_len, may_draft=self._head is not None and not img_new,
+            replay=replay, stale_head_keeps_trunk=True)
+
+    def _entry_or_trunk(self, entry: list, hit_len: int, *, may_draft: bool,
+                        replay, stale_head_keeps_trunk: bool) -> tuple:
+        """(trunk, head cache, hit, drafts): the row drafts off the entry
+        when it may and the entry's head cache is aligned (or replayed from
+        a checkpoint); otherwise it keeps the TRUNK hit and runs without
+        drafting. An entry with no head cache at all (stored by a row that
+        did not draft, or before the head was loaded) always keeps its
+        trunk hit: re-prefilling it cost 22 s at 42k tokens, 132 s at 95k.
+        A head cache that is there but misaligned keeps the trunk only when
+        `stale_head_keeps_trunk` (vision rows); a text row then prefills
+        from scratch and drafts. With no hit there is nothing to keep, and
+        a row that may draft drafts."""
+        if may_draft:
             trunk, hc, hit = split_pool_entry(entry, self._n_trunk,
                                               drafts=True, hit_len=hit_len,
                                               replay=replay)
-            if hit == hit_len and hc is not None:
+            if hit_len <= 0 or hc is not None:
+                return trunk, hc, hit, True
+            headless = len(entry) <= self._n_trunk
+            if not (headless or stale_head_keeps_trunk):
                 return trunk, hc, hit, True
         trunk, _, hit = split_pool_entry(entry, self._n_trunk, drafts=False,
                                          hit_len=hit_len)
