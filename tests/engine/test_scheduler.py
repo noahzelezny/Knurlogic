@@ -564,6 +564,38 @@ def test_the_buffer_cache_is_capped_to_the_room_a_step_leaves():
     assert caps[-1] == 0
 
 
+def test_the_cache_cap_holds_the_step_that_aborted_a_35b(monkeypatch):
+    """2026-11-23, 0.1.8: the 35B q8 with MTP and ~8 long rows aborted
+    Metal (kIOGPUCommandBufferCallbackErrorOutOfMemory) three times. The
+    reconstruction: 84 GiB working set, 1.3 GiB others', a 5 GiB margin,
+    74 GiB active and a 4 GiB buffer-cache limit. Capped to the room
+    left (3.7 GiB) the step ends at the limit; a full 4 GiB cache would
+    run it 0.3 GiB past."""
+    from knurlogic.engine.model import loading
+    from knurlogic.engine.runtime.scheduler import Scheduler
+    from knurlogic.machine.units import GIB
+    others, active, cache_limit = int(1.3 * GIB), 74 * GIB, 4 * GIB
+    s = Scheduler(Host(None, Tok({})), working_set_bytes=84 * GIB,
+                  gpu_in_use=lambda: others + active)
+    s._local_active = s._active = lambda: active
+    s._cached = lambda: 0
+    s._release = lambda: None
+    _rows_of(s, 1000)
+    s._tx = _samples(decode=[(1000, 4 * GIB)])   # margin: 4 * 1.25 = 5
+    assert s._margin() == 5 * GIB
+    limit = s._limit()
+    assert limit == 84 * GIB - others - 5 * GIB          # 77.7 GiB
+    caps = []
+    monkeypatch.setattr(loading, "_cache_setter", lambda: caps.append)
+    monkeypatch.setitem(loading.CACHE_LIMIT, "bytes", cache_limit)
+    s._guard_memory()
+    assert caps == [limit - active]                      # 3.7 GiB
+    assert active + caps[-1] <= limit                    # the step holds
+    assert s._rows                                       # nothing stopped
+    # without the cap the cache refills to its limit during the step
+    assert active + cache_limit > limit                  # 78.0: aborts
+
+
 def test_cap_cache_never_raises_the_limit_that_was_set(monkeypatch):
     from knurlogic.engine.model import loading
     got = []
