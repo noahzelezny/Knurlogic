@@ -470,7 +470,6 @@ class Handler(PromptCacheHandlers, T.TelemetryHandlers,
         path = u.path.rstrip("/") or "/"
         if path == "/v1/models":
             from knurlogic.engine.families import sampling_defaults
-            from knurlogic.machine.artifact import context_length
             path = self.app.scheduler.host.path
             from knurlogic.engine.model import thinking as TH
             try:
@@ -484,7 +483,7 @@ class Handler(PromptCacheHandlers, T.TelemetryHandlers,
             return self._json(200, O.models_document(
                 self.app.served(),
                 sampling_defaults(path) if path else {},
-                context_length(path) if path else 0, think,
+                self.app.window(), think,
                 load_state=_load_state(self.app.scheduler.host),
                 memory_short=_memory_short(self.app.scheduler)))
         if path in ("/api/tags", "/api/version"):
@@ -519,15 +518,13 @@ class Handler(PromptCacheHandlers, T.TelemetryHandlers,
     def _ollama_show(self) -> None:
         from knurlogic.engine.model import thinking as TH
         from knurlogic.interfaces.http import ollama
-        from knurlogic.machine.artifact import context_length
         path = self.app.scheduler.host.path
         try:
             think = TH.levels(TH.template_of(path)) if path else None
         except (ImportError, OSError, *TEMPLATE_ERRORS):
             think = None
         return self._json(200, ollama.show_document(
-            self.app.served(), path, context_length(path) if path else 0,
-            think))
+            self.app.served(), path, self.app.window(), think))
 
     def _post(self):
         u = urlparse(self.path)

@@ -619,8 +619,13 @@ def preview(path: str, tune: str, working_set_gib=None,
         # in: the working set given, or what this machine has room for now
         # (wired.load_budget: memory available now, so a model already
         # loaded here counts; the working set alone said "leaves 87 GiB" on
-        # a 128 GiB Mac holding a 108 GiB model)
-        "room": room_for(a.bytes_on_disk, a.raw_config, ws, kv_bits=bits),
+        # a 128 GiB Mac holding a 108 GiB model). The context this room is
+        # counted in is the one this launch serves: the YaRN window, not the
+        # trained window -- so pass the config long context overlays, not its
+        # un-overlaid form.
+        "room": room_for(a.bytes_on_disk,
+                         context_window.with_long_context(a.raw_config, lc),
+                         ws, kv_bits=bits),
         "kv_bits": bits,
         "preview": True,
         # what the Load model toggles free: the MTP head, and vision's

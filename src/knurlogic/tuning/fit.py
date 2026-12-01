@@ -13,7 +13,7 @@ from collections.abc import Sequence
 
 from knurlogic.machine.artifact import Artifact, safetensors_header
 from knurlogic.machine.units import GIB, gib
-from knurlogic.tuning import measured
+from knurlogic.tuning import context_window, measured
 
 
 def expert_transient_bytes_per_unit(artifact: Artifact):
@@ -411,8 +411,10 @@ def context_room(working_set_bytes: int, weights_bytes: int,
     cfg = cfg or {}
     tc = cfg.get("text_config") or cfg
     per, why = kv_bytes_per_token(tc, kv_bits)
-    window = int(tc.get("max_position_embeddings")
-                 or cfg.get("max_position_embeddings") or 0)
+    # the window this launch serves, past its trained length with YaRN where
+    # the card documents it (context_window.model_window), not just the
+    # trained one -- this is what a long conversation will reach.
+    window = context_window.model_window(cfg)[0]
     ws = int(working_set_bytes or 0)
     margin = step_margin(ws)
     left = max(ws - int(weights_bytes) - margin, 0)

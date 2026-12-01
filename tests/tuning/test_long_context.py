@@ -95,6 +95,16 @@ def test_yarn_overlays_qwens_documented_rope_and_keeps_mrope():
     assert w == 1_048_576 and "YaRN" in why
 
 
+def test_the_fit_room_reports_the_served_yarn_window():
+    from knurlogic.tuning.fit import context_room
+    off = context_room(96 * GIB, 40 * GIB,
+                       context_window.with_long_context(REAL_35B, "off"))
+    on = context_room(96 * GIB, 40 * GIB,
+                      context_window.with_long_context(REAL_35B, "yarn"))
+    assert off["window"] == 262144
+    assert on["window"] == 1_048_576  # the served window, not the trained one
+
+
 def test_only_documented_families_take_it():
     assert context_window.long_context_refusal("qwen4_exp", "yarn") is None
     assert context_window.long_context_refusal("qwen3_5_text", "yarn") is None
