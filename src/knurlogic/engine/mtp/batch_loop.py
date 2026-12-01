@@ -37,6 +37,7 @@ from knurlogic.engine.split.marker import chunk_done, chunk_start
 from knurlogic.tuning import knobs
 
 from .caches import forget, position, release, restore, rollback, snapshot
+from .head_base import ChainHead, window_block
 from .sampling import Distribution, Keys, rejection_correct
 from .seed import seed_head
 
@@ -123,7 +124,9 @@ class Row:
     hcache: Any                    # head cache (an EMPTY one when not drafting)
     t1: mx.array                   # [1] int32, the first token to commit
     row_t1: mx.array               # [1, V] the logits t1 was sampled from
-    draft_row: mx.array | None  # [1, V] the head's draft of t2, or None
+    #: [1, V] the head's draft of t2 (a chained head: [1, D] its output
+    #: that drafts t2, head_base.ChainHead), or None
+    draft_row: mx.array | None
     n_prompt: int
     drafts: bool
     #: this row's MRoPE offset (Qwen: positions after an image
@@ -281,11 +284,15 @@ def admit(
     so `h` is h_{c-1}, for the restore to replay that one step with the
     new x_c. A non-drafting row passes head_cache and h as None.
 
-    A BLOCK head (`head.block_size`, block_loop.BlockBatch) is advanced
+    A BLOCK head over a window of the trunk's positions
+    (head_base.window_block: DSpark, block_loop.BlockBatch) is advanced
     over every prompt position, the last one included, chunk by chunk as
     the trunk prefills: its cache holds the trunk's own positions (no
     one-step lag), so a checkpoint's head cache is at c and `h` is None.
-    The row enters decoding with no draft; the first step drafts.
+    The row enters decoding with no draft; the first step drafts. A
+    chained one-token head (head_base.ChainHead) is seeded as a one-token
+    head; its row enters decoding carrying the head's output at P-1 (its
+    first draft) instead of that draft's logits.
 
     PROMPT LOGPROBS. With `params.prompt_logprobs` N, the last forward is
     widened back to n-1-N (snapped down out of an image span), so its
@@ -302,7 +309,7 @@ def admit(
         cache = model.make_cache()
         start_pos = 0
     drafts = params.drafts and head is not None
-    block = drafts and getattr(head, "block_size", 0) > 0
+    block = drafts and window_block(head)
     # a drafting row on this rank's side of the batch: with a head, or
     # mirrored for rank 0's (a pipeline follower). Its checkpoints move
     # with it, so they must be the same on every rank.
@@ -480,8 +487,10 @@ def _enter_decoding(head, get_h, ids, t1, dcache, h_chunks: list,
     h_chunks.clear()
     mx.clear_cache()
     # Bootstrap draft at position P-1: input (h_{P-1}, x_P).
-    draft_row = head.draft_logits(h_last, t1[None], dcache,
-                                 last_only=True)[:, -1]
+    # a chained head carries its output, unprojected (head_base.ChainHead)
+    draft_row = (head.hidden(h_last, t1[None], dcache) if isinstance(
+        head, ChainHead) else head.draft_logits(h_last, t1[None], dcache,
+                                                last_only=True))[:, -1]
     mx.eval(draft_row)
     return draft_row
 
@@ -579,7 +588,7 @@ class MTPBatch:
         self.hcache: Any = None             # batched head cache
         self.t1: Any = None          # [B] int32 (mx.array)
         self.row_t1: Any = None      # [B, V]
-        self.draft_row: Any = None   # [B, V]
+        self.draft_row: Any = None   # [B, V] ([B, D] chained: Row)
 
     def __len__(self) -> int:
         return len(self.uids)
@@ -685,7 +694,10 @@ class MTPBatch:
             else:
                 self.hcache.extend(merged)
 
-        V = int(rows[0].row_t1.shape[-1])
+        # a placeholder row is as wide as what the head carries: logits,
+        # or a chained head's activation (head_base.ChainHead)
+        V = getattr(self.head, "carry_width", None) \
+            or int(rows[0].row_t1.shape[-1])
         t1 = mx.concatenate([r.t1 for r in rows]).astype(mx.int32)
         row_t1 = mx.concatenate([r.row_t1 for r in rows], axis=0)
         drafts = [

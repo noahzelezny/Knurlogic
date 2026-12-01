@@ -42,6 +42,7 @@ KNOB_TITLES.update({
     "KNURLOGIC_MTP_PROFILE": "MTP profile",
     "KNURLOGIC_MTP_VERIFY": "MTP verify",
     "KNURLOGIC_MTP_HEAD_TEMP": "MTP head temperature",
+    "KNURLOGIC_MTP_CHAIN": "MTP chain",
     "KNURLOGIC_DISCONNECT_POLL": "Disconnect poll",
 })
 KNOB_TITLES["VQLAB_PREFILL_CHUNK"] = KNOB_TITLES["KNURLOGIC_PREFILL_CHUNK"]
@@ -349,6 +350,9 @@ KNOB_ALIASES = {
     # t in (0, 2]: the MTP head's draft logits are divided by t before a
     # sampled, unseeded row draws its draft (engine/mtp/batch_loop)
     "mtp_head_temp": ("KNURLOGIC_MTP_HEAD_TEMP",),
+    # k: a one-token head that can chain itself drafts k tokens a step
+    # (engine/mtp/block_loop.chain_size); 1, unset, the one-token loop
+    "mtp_chain": ("KNURLOGIC_MTP_CHAIN",),
     # off: a non-streamed request does not watch for a client hang-up
     # (interfaces/http/server)
     "disconnect_poll": ("KNURLOGIC_DISCONNECT_POLL",),
@@ -358,6 +362,7 @@ KNOB_ALIASES = {
 DEVELOPER_KNOBS = tuple(KNOB_ALIASES[k][0] for k in (
     "jaccl_timeout_ms", "timing_spans",
     "mtp_batch_max_rows", "mtp_profile", "mtp_verify", "mtp_head_temp",
+    "mtp_chain",
     "disconnect_poll"))
 
 #: launch settings of the model itself, read when it loads: the same on
@@ -669,6 +674,11 @@ KNOB_RANGE: dict = {
 }
 
 
+#: the most tokens a chained MTP head drafts a step (KNURLOGIC_MTP_CHAIN,
+#: engine/mtp/block_loop.chain_size): 4 drafts are a 5-wide verify, and
+#: wider is refused
+MTP_CHAIN_MAX = 4
+
 #: numeric knobs: (type, lowest, highest or None, what it counts)
 KNOB_BOUNDS = {
     "KNURLOGIC_PREFILL_CHUNK": (int, 16, 4096, "tokens"),
@@ -682,4 +692,5 @@ KNOB_BOUNDS = {
     "KNURLOGIC_JACCL_TIMEOUT_MS": (int, 0, None, "ms"),
     "KNURLOGIC_MTP_BATCH_MAX_ROWS": (int, 0, None, "rows"),
     "KNURLOGIC_MTP_VERIFY": (int, 0, None, "drafts"),
+    "KNURLOGIC_MTP_CHAIN": (int, 1, MTP_CHAIN_MAX, "drafts"),
 }

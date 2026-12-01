@@ -19,7 +19,7 @@ nothing else runs. Design: docs/design/drafting.md.
   head_base.py        what every family's head shares (draft, graft, sidecar)
   batch_generator.py  the batch engine, drafting with an MTP head
   batch_loop.py       one-token drafting over a batch
-  block_loop.py       K-token block drafting over a batch (DSpark)
+  block_loop.py       K-token block drafting over a batch (DSpark, chained)
   block_cache.py      a block drafter's window of committed context
   caches.py           snapshot and rollback for a speculative step
   capture.py          per-family capture of the pre-lm_head activation

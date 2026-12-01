@@ -1,10 +1,11 @@
 """What every family's drafting head shares, so each head module holds only
 its own wiring.
 
-  DraftHead       `advance` (seed the head's cache, no vocabulary projection)
-                  and `draft_logits` (every position or only the last) over
-                  the head's `_trunk(h_row, nxt_id, cache)` and `_project`
-  GraftHead       a head built from an upstream `mtp.*` graft: `_project`
+  DraftHead       `advance` (seed the head's cache, no vocabulary projection),
+                  `draft_hidden` (the head's output, unprojected) and
+                  `draft_logits` (every position or only the last) over
+                  the head's `_trunk(h_row, nxt_id, cache)` and `project`
+  GraftHead       a head built from an upstream `mtp.*` graft: `project`
                   through the shared lm_head / tied embedding, the graft's
                   fused expert split, the "every graft key has a slot" check,
                   and the `vqlab_mtp` sidecar (its recipe read and written)
@@ -16,6 +17,11 @@ its own wiring.
                   qwen3_5's): stages under `mtp.<i>.`, the last stage's
                   Markov term and confidence score, and the greedy draft
                   over the head's own `block(t, cache)`
+  ChainHead       a one-token head drafting a block by chaining itself
+                  (`chain_hidden`), its chained rows a branch of its cache
+  window_block    whether a head is a block drafter over a window of the
+                  trunk's own positions (DSpark) rather than a one-token
+                  head, chained or not
 
 The sidecar file formats and their metadata keys (`vqlab_mtp`, written by
 `vqlab mtp-pack` too) are persisted data: nothing here changes them.
@@ -32,6 +38,7 @@ from mlx.utils import tree_flatten, tree_unflatten
 
 from knurlogic.engine.model import packed, weight_files
 from knurlogic.engine.model.trunk import text_model
+from knurlogic.engine.mtp.caches import restore, snapshot
 
 #: the sidecar metadata key holding a graft head's recipe (VQ Lab's name)
 RECIPE_KEY = "vqlab_mtp"
@@ -87,10 +94,10 @@ def save_sidecar(path, flat: dict, recipe: dict, **meta) -> dict:
 
 class DraftHead:
     """A head that drafts through `_trunk(h_row, nxt_id, cache)` and
-    projects to the vocabulary through `_project(out)`."""
+    projects to the vocabulary through `project(out)`."""
 
-    def _project(self, out):
-        """The head's output -> logits."""
+    def project(self, out):
+        """The head's output activation -> logits."""
         raise NotImplementedError
 
     def draft_logits(self, h_row, nxt_id, cache=None, last_only=False):
@@ -100,7 +107,7 @@ class DraftHead:
         the last ([B, 1, V]): a step keeps only that row, and the lm_head
         matmul over the others was most of the head's draft time."""
         out = self._trunk(h_row, nxt_id, cache)
-        return self._project(out[:, -1:] if last_only else out)
+        return self.project(out[:, -1:] if last_only else out)
 
     def advance(self, h_row, nxt_id, cache):
         """Fill the head's cache for these positions without projecting to
@@ -108,6 +115,11 @@ class DraftHead:
         the single largest cost of seeding."""
         self._trunk(h_row, nxt_id, cache)
         return cache
+
+    def draft_hidden(self, h_row, nxt_id, cache=None):
+        """`draft_logits` before the vocabulary projection: the head's
+        output activation at each position."""
+        return self._trunk(h_row, nxt_id, cache)
 
 
 class GraftHead(DraftHead):
@@ -186,7 +198,8 @@ class GraftHead(DraftHead):
         mx.eval(head._params())
         return head
 
-    def _project(self, out):
+    def project(self, out):
+        """Through the trunk's lm_head (or its tied embedding)."""
         return (self.core.embed_tokens.as_linear(out) if self.tie
                 else self.lm_head(out))
 
@@ -411,3 +424,61 @@ class BlockHead(PackedSidecar):
             embeds.append(e)
         return (mx.stack(ids, axis=1), mx.stack(rows, axis=1),
                 self.confidence(x, mx.stack(embeds, axis=1)))
+
+
+class ChainHead:
+    """A one-token head (one with `chain_hidden`) drafting `block_size`
+    tokens a step by chaining itself; block_loop.BlockBatch verifies them
+    in one (k + 1)-wide forward.
+
+    Its cache is the one-token head's, so its prompt cache entries are too:
+    one row per committed position p, from (the trunk's hidden state at p,
+    the token at p + 1), seeded and advanced from the trunk's real hidden
+    states. The last row's output drafts the token after the next one; the
+    batch carries it between steps (`hidden`, BlockBatch.draft_row). Each
+    further draft runs the head's layer again on the previous draft's
+    output and the token drafted from it, one position on (`chain_hidden`).
+    Those rows are a branch: `draft` trims them off before it returns, so
+    the cache never holds a position that was not committed."""
+
+    def __init__(self, head, block_size: int):
+        self.head = head
+        self.block_size = int(block_size)
+        #: the width of what the batch carries per row (BlockBatch.draft_row)
+        self.carry_width = int(head.args.hidden_size)
+
+    def advance(self, h_row, nxt_id, cache):
+        """Commit rows without projecting: the one-token head's (seeding a
+        prompt, a checkpoint's replay)."""
+        return self.head.advance(h_row, nxt_id, cache)
+
+    def hidden(self, h_row, nxt_id, cache):
+        """Commit rows: (the trunk's hidden states [B, S, D], the token
+        after each [B, S]) -> the head's output at each [B, S, D]."""
+        return self.head.draft_hidden(h_row, nxt_id, cache)
+
+    def draft(self, carried, cache, pick, n: int | None = None) -> None:
+        """Draft n tokens (default `block_size`) after the committed ones.
+        `carried` [B, D] is the head's output at the last committed row;
+        `pick(k, logits [B, V] float32) -> [B]` chooses draft k (the batch's
+        sampling). The chained rows are trimmed off `cache` however this
+        ends."""
+        n = self.block_size if n is None else n
+        snap = snapshot([cache], copy=False)
+        try:
+            x = carried[:, None]
+            prev = pick(0, self.head.project(x)[:, -1].astype(mx.float32))
+            for k in range(1, n):
+                x = self.head.chain_hidden(x, prev[:, None], cache)
+                prev = pick(k, self.head.project(x)[:, -1].astype(mx.float32))
+        finally:
+            restore([cache], snap)
+
+
+def window_block(head) -> bool:
+    """A block drafter over a window of the trunk's own positions (DSpark,
+    BlockHead): advanced over every prompt position from the layers it
+    names, with no one-step lag. A one-token head, chained or not, is
+    seeded one step behind (its row at p needs the token at p + 1)."""
+    return bool(getattr(head, "block_size", 0)) \
+        and not isinstance(head, ChainHead)

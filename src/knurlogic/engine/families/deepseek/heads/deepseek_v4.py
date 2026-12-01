@@ -203,6 +203,6 @@ class DeepseekV4Head(PackedSidecar, DraftHead):
         x = m.block(x.astype(h_row.dtype), cache, nxt_id)
         return m.norm(m.hc_head(x))
 
-    def _project(self, out):
+    def project(self, out):
         """float32 logits, as the reference's head (trunk edit 24)."""
         return self.arch.head_logits(self.model.lm_head, out)

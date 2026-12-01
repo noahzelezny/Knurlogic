@@ -1,7 +1,8 @@
 """Block drafting over a batch: a head that drafts K tokens in one pass
 (DSpark: deepseek_v4's, families/deepseek/heads/deepseek_v4_dspark.py, and
-qwen3_5's, families/qwen/heads/qwen3_5_dspark.py; head_base.BlockHead),
-verified in one (K + 1)-wide trunk forward.
+qwen3_5's, families/qwen/heads/qwen3_5_dspark.py; head_base.BlockHead), or
+a one-token head chaining itself K times (head_base.ChainHead,
+KNURLOGIC_MTP_CHAIN), verified in one (K + 1)-wide trunk forward.
 
 batch_loop.MTPBatch is built on a 1-token draft, where every row advances
 exactly two positions per step. With K drafts a row accepts anywhere from
@@ -58,6 +59,7 @@ from typing import Any
 
 import mlx.core as mx
 
+from knurlogic.engine.arrays import arrays_of
 from knurlogic.tuning import knobs
 
 from .batch_loop import (
@@ -72,6 +74,7 @@ from .batch_loop import (
     row_key,
 )
 from .caches import forget, release, rollback, snapshot
+from .head_base import ChainHead
 from .sampling import rejection_correct
 
 logger = logging.getLogger(__name__)
@@ -113,6 +116,25 @@ def _fixed_width() -> int | None:
 _fixed_width()   # a bad value refuses at import (serve start), not mid-request
 
 
+def chain_size(k: int | None = None) -> int:
+    """KNURLOGIC_MTP_CHAIN=k (or `k` given): a one-token head that can
+    chain itself drafts k tokens a step (head_base.ChainHead), verified by
+    this loop. 1 (unset) is the one-token loop (batch_loop.MTPBatch),
+    unchanged. Anything but a whole number from 1 to knobs.MTP_CHAIN_MAX
+    is refused."""
+    if k is None:
+        k = knobs.env_int("KNURLOGIC_MTP_CHAIN", 1, strict=True)
+    most = knobs.MTP_CHAIN_MAX
+    if not 1 <= k <= most:
+        raise ValueError(f"KNURLOGIC_MTP_CHAIN={k}: from 1 (one draft a "
+                         f"step, the default) to {most} (a {most + 1}-wide "
+                         f"verify); more is refused")
+    return k
+
+
+chain_size()     # a bad value refuses at import too
+
+
 def _hist(emitted: list[int], tail: list) -> Any:
     """The history before a position: what was emitted, then `tail` ([1]
     id arrays, lazy)."""
@@ -130,6 +152,9 @@ class BlockBatch(MTPBatch):
 
     def __init__(self, *a, block_size: int = 0, **kw):
         super().__init__(*a, **kw)
+        #: a chained one-token head: the batch carries its output at each
+        #: row's last committed position (MTPBatch.draft_row)
+        self.carries_draft = isinstance(self.head, ChainHead)
         #: K: the head's, or on a split's follower (which holds none)
         #: rank 0's (follower.HeadAgreement)
         self.block_size = int(block_size
@@ -180,14 +205,16 @@ class BlockBatch(MTPBatch):
         pre = None
         c = self.coord
         if drafting and (c is None or c.leader):
-            # the head drafts its whole block; the step verifies k of it
-            d, qs, conf = self._draft_block(B, live)
+            # the width reads the last step's prediction; a block head
+            # drafts its whole block and the step verifies k of it, a
+            # chained head drafts k
+            k = self._width(B, self._last_pred)
+            d, qs, conf = self._draft_block(B, live, k)
             self._prof("draft", d)
             # lazy: read back with the verdicts (_record_accept), not
             # here -- a .tolist() before the verify is built is one more
-            # GPU sync per step. The width reads the last step's.
+            # GPU sync per step
             self._pred = self._predicted(conf, live)
-            k = self._width(B, self._last_pred)
             if PROFILE:
                 self._wpicks[k] = self._wpicks.get(k, 0) + 1
             pre = (d[:, :k], [q[:k] for q in qs])
@@ -402,24 +429,23 @@ class BlockBatch(MTPBatch):
             acc[drafting] = {"steps": 0, "tokens": 0}
 
     # ------------------------------------------------------------- draft
-    def _draft_block(self, B: int, live: list[bool]):
-        """(d [B, K] int32, the draft distributions per row and position,
-        the confidence scores [B, K] float32 or None)."""
+    def _draft_block(self, B: int, live: list[bool], k_verify: int):
+        """(d [B, K'] int32, the draft distributions per row and position,
+        the confidence scores [B, K] float32 or None). A block head drafts
+        all K (K' = K); a chained head drafts the `k_verify` the step
+        verifies, evaluated here, before the verify is built."""
         head = self.head
         K = self.block_size
-        x, base = head.block(self.t1, self.hcache)
-        prev = self.t1.astype(mx.int32)
         qs: list[list] = [[None] * K for _ in range(B)]
         plain = all(p.dist is None and not p.processors for p in self.params)
-        cols, embeds = [], []
-        for k in range(K):
-            bias, e = head.markov(prev)
-            embeds.append(e)
-            rows = base[:, k].astype(mx.float32) + bias
+        cols: list = []
+
+        def pick(k: int, rows: mx.array) -> mx.array:
+            """Draft k of every row from its logits rows [B, V] float32,
+            each row by its own sampling; -> the ids [B] int32."""
             if plain:
-                prev = mx.argmax(rows, axis=-1).astype(mx.int32)
-                cols.append(prev)
-                continue
+                cols.append(mx.argmax(rows, axis=-1).astype(mx.int32))
+                return cols[-1]
             picks = []
             for i in range(B):
                 p = self.params[i]
@@ -435,8 +461,21 @@ class BlockBatch(MTPBatch):
                     q = p.dist(row)
                     picks.append(q.sample(row_key(p, n + 1 + k)))
                     qs[i][k] = q
-            prev = mx.concatenate(picks).astype(mx.int32)
-            cols.append(prev)
+            cols.append(mx.concatenate(picks).astype(mx.int32))
+            return cols[-1]
+
+        if self.carries_draft:
+            head.draft(self.draft_row, self.hcache, pick, k_verify)
+            d = mx.stack(cols, axis=1)
+            mx.eval(d)
+            return d, qs, None
+        x, base = head.block(self.t1, self.hcache)
+        prev = self.t1.astype(mx.int32)
+        embeds = []
+        for k in range(K):
+            bias, e = head.markov(prev)
+            embeds.append(e)
+            prev = pick(k, base[:, k].astype(mx.float32) + bias)
         conf = (head.confidence(x, mx.stack(embeds, axis=1))
                 if hasattr(head, "confidence") else None)
         return mx.stack(cols, axis=1), qs, conf
@@ -586,8 +625,11 @@ class BlockBatch(MTPBatch):
         idx = mx.array(keep)
         t_next = mx.array([nxt[i] for i in keep], dtype=mx.int32)
         if self.head is not None:
-            self.head.advance(h_c[idx], self.hcache)
-            mx.eval(t_next, fin, self.hcache.state)
+            # a chained head's rows take the token after each committed
+            # position: its drafts, then the next t1
+            nxt_ids = (mx.concatenate([d[idx, :m], t_next[:, None]], axis=1)
+                       if self.carries_draft else None)
+            mx.eval(t_next, fin, *self._advance(h_c[idx], nxt_ids))
             self._prof("advance")
         else:
             # a tensor follower: the replay's all_sums, as rank 0's head
@@ -597,6 +639,18 @@ class BlockBatch(MTPBatch):
         self.t1 = t_next
         self.row_t1 = row_next[idx]
         return out
+
+    def _advance(self, h: mx.array, nxt_ids: mx.array | None) -> list:
+        """The head takes the committed positions: h [B, S, D] their
+        hidden states. A block head reads h alone (nxt_ids None); a chained
+        head's rows take nxt_ids [B, S], the token after each, and the
+        output at the last becomes the next step's first draft. -> the
+        arrays to evaluate."""
+        if nxt_ids is not None:
+            self.draft_row = self.head.hidden(h, nxt_ids, self.hcache)[:, -1]
+            return [self.draft_row, *arrays_of(self.hcache)]
+        self.head.advance(h, self.hcache)
+        return list(self.hcache.state)
 
     def _plain_step(self, then: mx.array | None = None) -> list[RowStep]:
         """One stock decode step; the head's cache still takes the
@@ -644,8 +698,8 @@ class BlockBatch(MTPBatch):
         t_next = mx.concatenate(t_next_rows).astype(mx.int32)
         want = [t_next, fin]
         if h is not None:
-            self.head.advance(h[idx], self.hcache)
-            want += self.hcache.state
+            want += self._advance(h[idx], t_next[:, None]
+                                  if self.carries_draft else None)
         mx.eval(*want)
         mark(out, fin)
         self.t1 = t_next

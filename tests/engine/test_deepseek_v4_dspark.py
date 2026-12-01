@@ -543,7 +543,7 @@ def test_the_confidence_is_read_back_with_the_verdicts(monkeypatch):
     seen = []
     monkeypatch.setattr(BlockBatch, "_width",
                         lambda self, B, p=None: seen.append(p) or 1)
-    monkeypatch.setattr(BlockBatch, "_draft_block", lambda self, B, live: (
+    monkeypatch.setattr(BlockBatch, "_draft_block", lambda self, B, live, k: (
         mx.zeros((B, 5), dtype=mx.int32), [[None] * 5] * B,
         mx.zeros((B, 5))))
     monkeypatch.setattr(BlockBatch, "_block_step", lambda self, B, pre: [])

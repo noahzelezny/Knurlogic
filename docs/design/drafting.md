@@ -308,6 +308,43 @@ so the ranks' all_sums line up). On a pipeline the target layers'
 outputs reach rank 0 through `pipeline.carry`
 (docs/design/deepseek-vision.md, DSpark).
 
+### Chaining a one-token head (head_base.ChainHead)
+
+`KNURLOGIC_MTP_CHAIN=k` (1 to 4, `block_loop.chain_size`; read at serve
+start, anything else refused) binds a one-token head that has
+`chain_hidden` (qwen3_5's, `registry.chained`) as a ChainHead drafting k
+tokens a step, and BlockBatch runs it. 1, the default, binds the head
+itself: the one-token loop, unchanged step for step.
+
+  first draft   the one-token head's: its output at the last committed
+                row, (h_t, x_{t+1}) -> the token at t+2. The batch carries
+                that output per row between steps (`draft_row`, [B, D]),
+                set by the row's admission and by every advance.
+  each further  the head's layer again on (its previous output, the token
+                drafted from it) at the next position: `_fuse` with only
+                the head's `norm_h` (the output is already through
+                `norm_out`, so the trunk's final norm is not applied), no
+                mask (one row).
+  the cache     the one-token head's: one row per committed position, from
+                the trunk's real hidden state and the token after it, so
+                its prompt cache entries are the one-token head's. The
+                chained rows are a branch: `ChainHead.draft` trims them
+                off however it ends (a raise included). After the verify
+                the committed positions' rows are written from the
+                verify's hidden states and their next tokens
+                (BlockBatch._advance), and the last row's output is the
+                next step's first draft.
+
+A step drafts only the k it verifies (`_width` is chosen before the
+drafts: no confidence head, so it reads the measured acceptance), and its
+drafts are evaluated before the verify is built, so the head's time is not
+hidden inside it. Verdicts are BlockBatch's: exact rejection sampling
+against the distribution each draft was drawn from, a seeded row's own
+draw. Admission seeds the head as a one-token head (`window_block` tells a
+DSpark window head apart). On a split nothing more is agreed: HeadAgreement
+tells the followers k (`block_size`) and no layer outputs, and they run
+BlockBatch's steps with no head.
+
 ## src/knurlogic/engine/mtp/registry.py
 
 A `FamilySpec` says four things, and every one is a place where

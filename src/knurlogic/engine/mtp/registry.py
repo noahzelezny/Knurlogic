@@ -22,6 +22,10 @@ Nothing in this package names an architecture. A `FamilySpec` says:
                    sidecar is `sidecar_name`; the head names its own
                    capture points and cache (block_loop.BlockBatch).
 
+A head that can chain itself (`chain_hidden`: qwen3_5's) is bound as a
+head_base.ChainHead drafting KNURLOGIC_MTP_CHAIN tokens a step when that
+is above 1 (`chained`); at 1, the default, it is the one-token head.
+
 A family without a measured acceptance number is not registered.
 Design: docs/design/drafting.md (registry).
 """
@@ -29,11 +33,14 @@ from __future__ import annotations
 
 import dataclasses
 import importlib
+import logging
 from dataclasses import dataclass
 
 from knurlogic.engine import families
 from knurlogic.engine.model.trunk import text_model
 from knurlogic.engine.mtp._artifacts import block_armed
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -114,7 +121,24 @@ def load_head(model, sidecar=None, family: str | None = None,
             f"no MTP sidecar at {sidecar}; build one with `vqlab mtp-pack`. "
             f"The head is optional -- without it the model decodes normally.")
     arch = spec.arch_module(model)
-    return spec.head_cls().from_sidecar(model, arch, sidecar), spec
+    return chained(spec.head_cls().from_sidecar(model, arch, sidecar)), spec
+
+
+def chained(head, size: int | None = None):
+    """`head` drafting `size` tokens a step (default KNURLOGIC_MTP_CHAIN,
+    block_loop.chain_size) by chaining itself (head_base.ChainHead), when
+    it can (`chain_hidden`). Size 1, or a head that cannot chain, is
+    `head` itself: the one-token loop, or its own block drafter."""
+    from .block_loop import chain_size
+    from .head_base import ChainHead
+    size = chain_size(size)
+    if size == 1:
+        return head
+    if not hasattr(head, "chain_hidden"):
+        logger.info("KNURLOGIC_MTP_CHAIN=%d: %s does not chain; drafting "
+                    "with it as it is", size, type(head).__name__)
+        return head
+    return ChainHead(head, size)
 
 
 def _block_on(model, block: dict) -> bool:

@@ -34,6 +34,7 @@ from .batch_loop import ForwardFailed, MTPBatch, RowParams, admit
 from .block_loop import BlockBatch
 from .caches import position, settle
 from .capture import capture_input
+from .head_base import window_block
 from .registry import records, resolve
 from .sampling import Keys, NonFiniteLogits, make_distribution, nonfinite_message
 
@@ -235,7 +236,7 @@ class MTPBatchGenerator(BatchGenerator):
                     f"{type(model).__name__} exposes neither `.model` nor "
                     f"`.language_model.model`; no capture point for the MTP "
                     f"head")
-            if getattr(head, "block_size", 0):
+            if window_block(head):
                 # a block head (DSpark) drafts from several layers' outputs
                 # and says which; get_h hands it what it reads. On a
                 # pipeline stage some may be another rank's (carried here)

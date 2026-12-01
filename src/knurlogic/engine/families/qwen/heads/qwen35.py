@@ -213,11 +213,26 @@ class Qwen35Head(GraftHead):
         """
         if self.h_source == "post_norm":
             h_row = self.core.norm(h_row)
-        e = self.norm_e(self.core.embed_tokens(nxt_id))
-        h = self.norm_h(h_row)
-        cat = mx.concatenate([h, e] if self.fc_order == "he" else [e, h],
-                             axis=-1)
-        hin = cat @ self.fc.T.astype(cat.dtype)
+        hin = self._fuse(h_row, nxt_id)
         mask = (self.arch.create_attention_mask(hin, cache)
                 if hin.shape[1] > 1 else None)
         return self.norm_out(self.block(hin, mask, cache))
+
+    def _fuse(self, h, nxt_id):
+        """(a hidden row, the token after it) -> the layer's input: each
+        through its own norm, concatenated in `fc_order`, through `fc`."""
+        e = self.norm_e(self.core.embed_tokens(nxt_id))
+        h = self.norm_h(h)
+        cat = mx.concatenate([h, e] if self.fc_order == "he" else [e, h],
+                             axis=-1)
+        return cat @ self.fc.T.astype(cat.dtype)
+
+    def chain_hidden(self, out, nxt_id, cache):
+        """A further draft from the head's own output: (what the head
+        returned at p, the token drafted from it) -> the output that drafts
+        the token after that, its row at p + 1. `out` is already through
+        the head's `norm_out`, so the trunk's final norm (`h_source`
+        "post_norm") is not applied: only `norm_h` is. One row, so no mask.
+        The caller owns the cache: this row is a branch, not a committed
+        position (head_base.ChainHead)."""
+        return self.norm_out(self.block(self._fuse(out, nxt_id), None, cache))

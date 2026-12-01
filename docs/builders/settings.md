@@ -92,6 +92,7 @@ with `env_on` / `env_int`. Those registered now:
 | `KNURLOGIC_MTP_BATCH_MAX_ROWS` | a fixed row ceiling for drafting (0: never) | unset: adaptive |
 | `KNURLOGIC_MTP_PROFILE` | on: time each phase of a block step | off |
 | `KNURLOGIC_MTP_VERIFY` | verify the first k drafts every step | unset: measured |
+| `KNURLOGIC_MTP_CHAIN` | a one-token head that can chain itself (qwen3_5's) drafts k tokens a step, 1 to 4 | 1: the one-token loop |
 | `KNURLOGIC_DISCONNECT_POLL` | off: a non-streamed request does not watch for a hang-up | on |
 
 On/off knobs take `on_off`'s spellings (on/off, 1/0, true/false,
