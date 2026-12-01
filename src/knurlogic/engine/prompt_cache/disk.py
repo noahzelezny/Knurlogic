@@ -196,18 +196,24 @@ def key_id(key: dict) -> str:
                           ).hexdigest()[:16]
 
 
-def draft_of() -> dict | None:
-    """The drafting head bound now ({head: class, block}), or None. A
-    chained head (head_base.ChainHead) is its one-token head: its cache is
-    that head's, so the two share saved entries."""
+def draft_of(*, sidecar: bool = True) -> dict | None:
+    """The drafting head bound now ({head: class, block, sidecar: its file's
+    name and bytes}), or None. A chained head (head_base.ChainHead) is its
+    one-token head: its cache is that head's, so the two share saved
+    entries. `sidecar` False leaves the file out: the per-split format's
+    key (`host_key`) holds the head, so a file there would orphan its
+    entries; the per-layer store only compares it (layers.Store)."""
     from knurlogic.engine.mtp import binding
     from knurlogic.engine.mtp.head_base import ChainHead
     if binding.DRAFT.get("on") and binding.DRAFT.get("head") is not None:
         h = binding.DRAFT["head"]
         if isinstance(h, ChainHead):
             h = h.head
-        return {"head": type(h).__module__ + ":" + type(h).__qualname__,
-                "block": int(getattr(h, "block_size", 0) or 0)}
+        out = {"head": type(h).__module__ + ":" + type(h).__qualname__,
+               "block": int(getattr(h, "block_size", 0) or 0)}
+        if sidecar:
+            out["sidecar"] = binding.DRAFT.get("sidecar")
+        return out
     return None
 
 
@@ -217,7 +223,8 @@ def host_key(host) -> dict | None:
     if getattr(host, "model", None) is None or not getattr(host, "path", None):
         return None
     return identity(host.path, kv_bits=getattr(host, "kv_bits", None),
-                    draft=draft_of(), layout=getattr(host, "cache_layout", None),
+                    draft=draft_of(sidecar=False),
+                    layout=getattr(host, "cache_layout", None),
                     long_context=knobs.env_value("KNURLOGIC_LONG_CONTEXT"),
                     rounding=getattr(host, "rounding", None))
 

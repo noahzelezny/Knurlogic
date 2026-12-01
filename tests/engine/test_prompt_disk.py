@@ -389,6 +389,22 @@ def test_a_drafting_heads_cache_rides_in_the_entry(tmp_path):
     assert mx.array_equal(t.state[0], t2.state[0]) and t2.offset == 6
 
 
+def test_draft_of_names_the_heads_file_but_the_per_split_key_does_not(
+        monkeypatch):
+    """The per-layer store compares the head's sidecar file; the per-split
+    format's key holds the head, so the file stays out of it (a swapped
+    head file would orphan those entries)."""
+    from knurlogic.engine.mtp import binding
+    monkeypatch.setitem(binding.DRAFT, "on", True)
+    monkeypatch.setitem(binding.DRAFT, "head", object())
+    monkeypatch.setitem(binding.DRAFT, "sidecar",
+                        {"name": "mtp-head.safetensors", "bytes": 7})
+    assert D.draft_of()["sidecar"] == {"name": "mtp-head.safetensors",
+                                       "bytes": 7}
+    assert "sidecar" not in D.draft_of(sidecar=False)
+    assert "sidecar" not in binding.drafting_status()
+
+
 def test_a_head_cache_stored_under_its_old_module_path_still_loads():
     """DSparkCache moved from the DeepSeek head's module to
     engine/mtp/block_cache; an entry written before names the old path,

@@ -10,7 +10,11 @@ what lets a test swap it out. Imports no mlx.
 from __future__ import annotations
 
 #: Drafting: the bound head and its counters.
-DRAFT: dict = {"head": None, "spec": None, "why": "", "on": False,
+#: `sidecar` is the bound head's file ({name, bytes}, read by
+#: prompt_cache/disk.draft_of): a saved head cache made by another file of
+#: the same class is not reused.
+DRAFT: dict = {"head": None, "spec": None, "sidecar": None, "why": "",
+               "on": False,
                "requests": 0, "steps": 0, "accepted": 0,
                "committed_drafts": 0,
                "batch_installed": False}
@@ -25,6 +29,7 @@ def drafting_status() -> dict:
     """What drafting is doing, for `/status.json` and the startup line."""
     d = dict(DRAFT)
     d.pop("head", None)
+    d.pop("sidecar", None)
     spec = d.pop("spec", None)
     d.pop("batch_installed", None)
     d["family"] = getattr(spec, "name", "")
@@ -71,5 +76,7 @@ def bind_head(model_path: str):
         DRAFT.update(on=False, why=f"{type(e).__name__}: {e}")
         return None
     DRAFT.update(head=head, spec=spec, on=True,
+                 sidecar={"name": found.path.name,
+                          "bytes": found.bytes_on_disk},
                  why=f"{found.path.name}, {found.gib:.2f} GiB")
     return head

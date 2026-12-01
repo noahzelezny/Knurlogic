@@ -30,6 +30,11 @@
 
 ### Prompt cache
 
+* A saved session records which drafting head file made its head cache
+  (name and size). After the head file is swapped for another of the same
+  kind, a saved session keeps its trunk hit and runs without drafting
+  instead of reusing the old head's cache. Entries saved before this
+  update are read that way once.
 * A model's identity, which keys its saved prompt caches, covers its own
   weight files only: adding, swapping or renaming a drafting head beside
   them no longer orphans every saved session. Saved prompt caches of

@@ -21,8 +21,9 @@ The key (`shard_key`) has no layout: the artifact's identity, the KV bits,
 long-context rope, per-chip rounding and CACHE_FORMAT -- not knurlogic's
 version, so a release that does not touch the format keeps the cache.
 The drafting head is not in the key: only `draft.safetensors` depends on
-it, and its header names the head; a reader whose head differs (or that
-has none) restores the entry's layers without it.
+it, and its header names the head and its sidecar file (disk.draft_of);
+a reader whose head differs (a swapped file of the same class too) or
+that has none restores the entry's layers without it.
 
 Who writes what: a single machine writes every file. On a pipeline each
 rank writes the layer files of the layers it holds; rank 0 (it holds the

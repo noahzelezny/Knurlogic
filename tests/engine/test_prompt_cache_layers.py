@@ -163,7 +163,7 @@ def test_a_drafting_heads_cache_goes_to_rank_0_only(tmp_path, monkeypatch):
     head = {"head": "x:Head", "block": 4}
     tokens = list(range(6))
     st = LY.Store(tmp_path, _key(), LY.Part(0, 3, 3), draft=head)
-    st.save(_lru_of(tokens, caches + [h]), sweep_after=False)
+    st.save(_lru_of(tokens, [*caches, h]), sweep_after=False)
     d = st.dir / D.tokens_hash(tokens)
     assert (d / LY.DRAFT).is_file()
     (_, _, got, *_), = st.read([d])
@@ -176,6 +176,19 @@ def test_a_drafting_heads_cache_goes_to_rank_0_only(tmp_path, monkeypatch):
     # another head (or none): the layers, without it
     other = LY.Store(tmp_path, _key(), LY.Part(0, 3, 3), draft=None)
     assert len(other.read([d])[0][2]) == 3
+    # the same head class from another sidecar file: the trunk hit is kept,
+    # the old file's head cache is not
+    def _head_file(n):
+        return dict(head, sidecar={"name": "mtp-head.safetensors",
+                                   "bytes": n})
+    root = tmp_path / "swap"
+    old = LY.Store(root, _key(), LY.Part(0, 3, 3), draft=_head_file(1))
+    old.save(_lru_of(tokens, [*caches, h]), sweep_after=False)
+    d = old.dir / D.tokens_hash(tokens)
+    assert len(old.read([d])[0][2]) == 4
+    new = LY.Store(root, _key(), LY.Part(0, 3, 3), draft=_head_file(2))
+    (_, _, got, *_), = new.read([d])
+    assert len(got) == 3 and type(got[2]) is KVCache
 
 
 # --- incomplete entries -------------------------------------------------------
