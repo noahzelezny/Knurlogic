@@ -837,10 +837,10 @@ def _v4_mtp_tiny(tmp):
     head, _ = registry.load_head(model, sidecar=path, family="deepseek_v4")
     real = head.draft_logits
 
-    def draft_logits(hh, ids, cache=None):
-        out = real(hh, ids, cache)
+    def draft_logits(hh, ids, cache=None, last_only=False):
+        out = real(hh, ids, cache, last_only)
         return out + 100.0 * (mx.arange(out.shape[-1])
-                              == ids[:, :, None]).astype(out.dtype)
+                              == ids[:, -out.shape[1]:, None]).astype(out.dtype)
     head.draft_logits = draft_logits
     return model, head
 

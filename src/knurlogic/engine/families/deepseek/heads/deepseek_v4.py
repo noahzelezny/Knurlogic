@@ -203,8 +203,6 @@ class DeepseekV4Head(PackedSidecar, DraftHead):
         x = m.block(x.astype(h_row.dtype), cache, nxt_id)
         return m.norm(m.hc_head(x))
 
-    def draft_logits(self, h_row, nxt_id, cache=None):
-        """(trunk streams at t, token t+1) -> logits for token t+2, float32
-        as the reference's head (trunk edit 24)."""
-        return self.arch.head_logits(self.model.lm_head,
-                                     self._trunk(h_row, nxt_id, cache))
+    def _project(self, out):
+        """float32 logits, as the reference's head (trunk edit 24)."""
+        return self.arch.head_logits(self.model.lm_head, out)

@@ -480,7 +480,8 @@ def _enter_decoding(head, get_h, ids, t1, dcache, h_chunks: list,
     h_chunks.clear()
     mx.clear_cache()
     # Bootstrap draft at position P-1: input (h_{P-1}, x_P).
-    draft_row = head.draft_logits(h_last, t1[None], dcache)[:, -1]
+    draft_row = head.draft_logits(h_last, t1[None], dcache,
+                                 last_only=True)[:, -1]
     mx.eval(draft_row)
     return draft_row
 
@@ -977,7 +978,7 @@ class MTPBatch:
             # second output drafts x_{i+3}, next step's speculative token.
             pair_ids = mx.stack([t2k, t_next], axis=1)
             self.draft_row = self.head.draft_logits(
-                h_pair[idx], pair_ids, self.hcache)[:, -1]
+                h_pair[idx], pair_ids, self.hcache, last_only=True)[:, -1]
             mx.eval(t_next, self.draft_row, fin)
         else:
             self.draft_row = None if self.head is None else self.draft_row
@@ -1182,7 +1183,8 @@ class MTPBatch:
             # (h_i, x_{i+1}) for the one position that committed; its output
             # drafts x_{i+2}, which is next step's speculative token.
             self.draft_row = self.head.draft_logits(
-                h[idx], t_next[:, None], self.hcache)[:, -1]
+                h[idx], t_next[:, None], self.hcache,
+                last_only=True)[:, -1]
             mx.eval(t_next, self.draft_row, fin)
         else:
             mx.eval(t_next, fin)

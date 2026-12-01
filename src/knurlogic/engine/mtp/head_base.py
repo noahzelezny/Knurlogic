@@ -2,8 +2,9 @@
 its own wiring.
 
   DraftHead       `advance` (seed the head's cache, no vocabulary projection)
-                  over the head's `_trunk(h_row, nxt_id, cache)`
-  GraftHead       a head built from an upstream `mtp.*` graft: `draft_logits`
+                  and `draft_logits` (every position or only the last) over
+                  the head's `_trunk(h_row, nxt_id, cache)` and `_project`
+  GraftHead       a head built from an upstream `mtp.*` graft: `_project`
                   through the shared lm_head / tied embedding, the graft's
                   fused expert split, the "every graft key has a slot" check,
                   and the `vqlab_mtp` sidecar (its recipe read and written)
@@ -85,7 +86,21 @@ def save_sidecar(path, flat: dict, recipe: dict, **meta) -> dict:
 
 
 class DraftHead:
-    """A head that drafts through `_trunk(h_row, nxt_id, cache)`."""
+    """A head that drafts through `_trunk(h_row, nxt_id, cache)` and
+    projects to the vocabulary through `_project(out)`."""
+
+    def _project(self, out):
+        """The head's output -> logits."""
+        raise NotImplementedError
+
+    def draft_logits(self, h_row, nxt_id, cache=None, last_only=False):
+        """(trunk hidden at t, token t+1) -> logits for token t+2.
+
+        `last_only` advances the head over every position but projects only
+        the last ([B, 1, V]): a step keeps only that row, and the lm_head
+        matmul over the others was most of the head's draft time."""
+        out = self._trunk(h_row, nxt_id, cache)
+        return self._project(out[:, -1:] if last_only else out)
 
     def advance(self, h_row, nxt_id, cache):
         """Fill the head's cache for these positions without projecting to
@@ -171,9 +186,7 @@ class GraftHead(DraftHead):
         mx.eval(head._params())
         return head
 
-    def draft_logits(self, h_row, nxt_id, cache=None):
-        """(trunk hidden at t, token t+1) -> logits for token t+2."""
-        out = self._trunk(h_row, nxt_id, cache)
+    def _project(self, out):
         return (self.core.embed_tokens.as_linear(out) if self.tie
                 else self.lm_head(out))
 

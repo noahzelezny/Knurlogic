@@ -5,7 +5,7 @@ Adding a family's head is a `head` entry in its manifest
 Nothing in this package names an architecture. A `FamilySpec` says:
 
   head             "module:Class"; exposes `from_sidecar(model, arch, path)`
-                   and `draft_logits(h_row, next_ids, cache)`.
+                   and `draft_logits(h_row, next_ids, cache, last_only)`.
   capture          dotted path of the submodule whose INPUT is the
                    pre-lm_head activation (wrapped for the generation's
                    duration, capture.py).

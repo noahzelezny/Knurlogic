@@ -113,10 +113,10 @@ def test_greedy_drafting_is_the_plain_steps_token_for_token(
     if guess:
         real = head.draft_logits
 
-        def draft_logits(h, ids, cache=None):
-            out = real(h, ids, cache)
+        def draft_logits(h, ids, cache=None, last_only=False):
+            out = real(h, ids, cache, last_only)
             return out + 100.0 * (mx.arange(out.shape[-1])
-                                  == ids[:, :, None]).astype(out.dtype)
+                                  == ids[:, -out.shape[1]:, None]).astype(out.dtype)
         head.draft_logits = draft_logits
     plain = _run(MTPBatchGenerator(model, None, prefill_step_size=4),
                  prompts, 24)
@@ -309,10 +309,10 @@ def test_vq_head_greedy_drafting_is_the_plain_steps_token_for_token(
     if guess:
         real = head.draft_logits
 
-        def draft_logits(h, ids, cache=None):
-            out = real(h, ids, cache)
+        def draft_logits(h, ids, cache=None, last_only=False):
+            out = real(h, ids, cache, last_only)
             return out + 100.0 * (mx.arange(out.shape[-1])
-                                  == ids[:, :, None]).astype(out.dtype)
+                                  == ids[:, -out.shape[1]:, None]).astype(out.dtype)
         head.draft_logits = draft_logits
     plain = _run(MTPBatchGenerator(model, None, prefill_step_size=4),
                  prompts, 24)
@@ -363,3 +363,21 @@ def test_the_real_vq_head_binds_by_its_header_alone():
         assert tuple(mod.codebook.shape) == (m["k"], m["dim"])
         assert (mod.group_size, mod.pack_bits) == (m["group"], m["pack_bits"])
     assert isinstance(head.m.e_proj, nn.Linear)
+
+
+def test_last_only_draft_logits_are_the_last_row_of_the_full_projection(
+        tmp_path):
+    """The step keeps the head's last position only; projecting only it is
+    the same float32 logits, exactly."""
+    from knurlogic.engine.mtp import registry
+    model = _load()
+    side = tmp_path / "mtp-head-mxfp4.safetensors"
+    _pack(model, side)
+    head, _ = registry.load_head(model, sidecar=side)
+    a = model.model.args
+    h = mx.random.normal((2, 2, a.hc_mult, a.hidden_size))
+    ids = mx.random.randint(0, a.vocab_size, (2, 2))
+    full = head.draft_logits(h, ids)[:, -1]
+    last = head.draft_logits(h, ids, last_only=True)
+    assert last.shape[:2] == (2, 1)
+    assert mx.array_equal(full, last[:, -1]).item()

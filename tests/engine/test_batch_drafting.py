@@ -580,3 +580,15 @@ def test_a_rows_extracted_kv_holds_only_that_row():
     held = mx.get_active_memory() - base
     assert held <= 3 * 2 * 8 * 2048 * 128 * 2       # one row's K and V
     assert row.keys.shape == (1, 8, 2048, 128)
+
+
+def test_last_only_draft_logits_are_the_last_row_of_the_full_projection():
+    """The step keeps the head's last position only; projecting only it is
+    the same logits, exactly."""
+    _, head, _ = _tiny(64)
+    h = mx.random.normal((3, 2, 128))
+    ids = mx.random.randint(0, 64, (3, 2))
+    full = head.draft_logits(h, ids)[:, -1]
+    last = head.draft_logits(h, ids, last_only=True)
+    assert last.shape == (3, 1, 64)
+    assert mx.array_equal(full, last[:, -1]).item()
