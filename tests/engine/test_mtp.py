@@ -8,26 +8,11 @@ downloaded them and they will not run" would go looking for a flag that
 cannot exist.
 """
 import json
-import struct
+
+from safetensors_files import write_safetensors as _safetensors
 
 from knurlogic.engine import mtp
 from knurlogic.machine.artifact import Artifact
-
-
-def _safetensors(path, keys, metadata=None):
-    """A real safetensors file: length-prefixed JSON header, then the data.
-
-    Written rather than mocked, because the thing under test IS the header
-    parse -- a fake that returns a dict would test nothing.
-    """
-    hdr = {k: {"dtype": "F32", "shape": [1], "data_offsets": [i, i + 4]}
-           for i, k in enumerate(keys)}
-    if metadata:
-        hdr["__metadata__"] = metadata
-    blob = json.dumps(hdr).encode()
-    path.write_bytes(struct.pack("<Q", len(blob)) + blob
-                     + b"\0" * (len(keys) + 4))
-    return path
 
 
 def _artifact(d, config):
@@ -123,7 +108,7 @@ def test_a_sidecar_wholly_under_mtp_takes_its_family_from_the_metadata(
                                        "kind": "dspark"})}, "qwen3_5_moe"),
             ({"format": "mlx"}, "deepseek_v4")]):
         d = tmp_path / str(i)
-        _artifact(d, {"model_type": "qwen3_5_moe"})
+        _artifact(d, {"model_type": "qwen3_5_moe", "dspark_block_size": 4})
         _safetensors(d / "mtp-head-dspark.safetensors", keys, said)
         head = mtp.find_head(d)
         assert head.family == want and want in head.describe()

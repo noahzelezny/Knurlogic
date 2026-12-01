@@ -40,14 +40,16 @@ def bind_head(model_path: str):
     still loads normally through the stock loader.
     """
     from knurlogic.engine.model import state
-    from knurlogic.engine.mtp import find_head
+    from knurlogic.engine.mtp import find_head, unarmed_sidecars
 
     # a new model's counters start at zero: after a switch to one with no
     # head, /status.json showed the previous model's acceptance as current
     DRAFT.update(steps=0, accepted=0)
     found = find_head(model_path)
     if found is None:
-        DRAFT.update(on=False, why="no drafting head beside the weights")
+        DRAFT.update(on=False, why="; ".join(
+            unarmed_sidecars(model_path).values())
+            or "no drafting head beside the weights")
         return None
     prov = state.SERVED.get("provider")
     model = getattr(prov, "model", None) if prov else None

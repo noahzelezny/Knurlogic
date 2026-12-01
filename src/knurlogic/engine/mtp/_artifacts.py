@@ -16,6 +16,7 @@ Design: docs/design/drafting.md (artifacts).
 from __future__ import annotations
 
 import json
+import logging
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,6 +28,8 @@ from knurlogic.machine.artifact import (
     safetensors_header,
 )
 from knurlogic.machine.units import GIB
+
+log = logging.getLogger(__name__)
 
 #: What `vqlab mtp-pack` names its sidecar. Other names are read too -- the
 #: glob is the contract, this is only the default.
@@ -106,10 +109,47 @@ def _header(f: Path) -> dict:
         return {}
 
 
+def unarmed_sidecars(path) -> dict:
+    """{sidecar name: why it will not load} for the block drafter sidecar
+    beside this artifact when its config.json does not arm it (the
+    manifest block's `config` key, read from text_config on a VL config,
+    absent or not > 0). registry.load_head refuses such a sidecar, so a
+    head beside it is the one that can draft. Empty for a family with no
+    block drafter or no head registered."""
+    try:
+        cfg = json.loads((Path(path) / "config.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    from knurlogic.engine import families
+    head = families.build_maps()["heads"].get(cfg.get("model_type")) or {}
+    blk = head.get("block")
+    if not blk or not (Path(path) / blk["sidecar_name"]).is_file():
+        return {}
+    text = cfg.get("text_config") or cfg
+    try:
+        armed = int(text.get(blk["config"]) or 0) > 0
+    except (TypeError, ValueError):
+        armed = False
+    if armed:
+        return {}
+    return {blk["sidecar_name"]: f"{blk['sidecar_name']} is a block "
+            f"drafter's sidecar, and this model's config has no "
+            f"{blk['config']}"}
+
+
 def find_head(path) -> Head | None:
-    """The built head beside this artifact, if one is there."""
+    """The drafting head beside this artifact that will really load.
+
+    The one place a head is chosen: binding, the launch banner, the
+    resolver and the fit all ask here. Sidecars are tried by name; a block
+    drafter's sidecar its config does not arm is skipped (logged), so the
+    one-token head beside it is taken."""
     d = Path(path)
+    skip = unarmed_sidecars(d)
     for f in sorted(d.glob(SIDECAR_GLOB)):
+        if f.name in skip:
+            log.info("drafting head: skipped %s", skip[f.name])
+            continue
         try:
             hdr = _header(f)
         except (OSError, ValueError, struct.error):

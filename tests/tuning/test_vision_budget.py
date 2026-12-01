@@ -8,6 +8,7 @@ import json
 import struct
 
 import pytest
+from safetensors_files import write_safetensors
 
 from knurlogic.engine.vision.store import DEFAULT_MAX_BYTES
 from knurlogic.machine.artifact import Artifact
@@ -139,8 +140,7 @@ def _freed():
 
 
 def _with_head(d, nbytes):
-    with open(d / "mtp-head.safetensors", "wb") as fh:   # sparse: size only
-        fh.truncate(nbytes)
+    write_safetensors(d / "mtp-head.safetensors", ["fc.weight"], size=nbytes)
     return d
 
 

@@ -38,9 +38,11 @@ from ._artifacts import (
     find_head,
     graft_weights,
     status,
+    unarmed_sidecars,
 )
 
 __all__ = [
     "BUILT", "DECLARED", "GRAFTABLE", "NONE", "SIDECAR_GLOB",
     "Head", "Status", "find_head", "graft_weights", "status",
+    "unarmed_sidecars",
 ]

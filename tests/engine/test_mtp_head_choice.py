@@ -1,0 +1,134 @@
+"""One head is chosen beside an artifact, and every caller names it.
+
+A family can ship a block drafter (DSpark) beside its one-token head. Its
+sidecar sorts first, and registry.load_head refuses it unless the config
+arms it, so find_head must skip it then and take the head that loads.
+"""
+import json
+import logging
+from types import SimpleNamespace
+
+import pytest
+from safetensors_files import write_safetensors
+
+from knurlogic.engine import matmul_padding, mtp
+from knurlogic.engine.model import state
+from knurlogic.engine.mtp import binding, registry
+from knurlogic.interfaces import serve
+from knurlogic.machine.artifact import Artifact
+from knurlogic.tuning import fit, resolve
+
+#: (model_type, block sidecar, one-token sidecar) per family with a block
+FAMILIES = [
+    ("deepseek_v4", "mtp-head-dspark-mxfp4.safetensors",
+     "mtp-head-mxfp4.safetensors"),
+    ("qwen3_5", "mtp-head-dspark.safetensors", "mtp-head-q6.safetensors"),
+]
+BLOCK_BYTES, HEAD_BYTES = 3000, 2000
+
+
+def _artifact(d, config, block=None, head=None):
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "config.json").write_text(json.dumps(config))
+    write_safetensors(d / "model.safetensors", ["model.embed_tokens.weight"])
+    if block:
+        write_safetensors(d / block, ["mtp.0.fc.weight"], size=BLOCK_BYTES)
+    if head:
+        write_safetensors(d / head, ["mtp.0.norm.weight"], size=HEAD_BYTES)
+    return Artifact.load(str(d))
+
+
+@pytest.mark.parametrize(("mt", "block", "head"), FAMILIES)
+def test_an_armed_block_is_chosen_and_only_its_bytes_count(tmp_path, mt,
+                                                           block, head):
+    a = _artifact(tmp_path, {"model_type": mt, "dspark_block_size": 4},
+                  block, head)
+    assert mtp.find_head(a.path).path.name == block
+    assert fit.mtp_head_bytes(a) == BLOCK_BYTES
+
+
+@pytest.mark.parametrize(("mt", "block", "head"), FAMILIES)
+def test_an_unarmed_block_is_skipped_for_the_head_beside_it(
+        tmp_path, caplog, mt, block, head):
+    a = _artifact(tmp_path, {"model_type": mt}, block, head)
+    with caplog.at_level(logging.INFO, logger="knurlogic.engine.mtp"):
+        assert mtp.find_head(a.path).path.name == head
+    assert fit.mtp_head_bytes(a) == HEAD_BYTES
+    assert f"skipped {block}" in caplog.text
+    assert "dspark_block_size" in caplog.text
+
+
+@pytest.mark.parametrize(("mt", "block", "head"), FAMILIES)
+def test_an_unarmed_block_alone_is_no_drafting_with_the_reason(
+        tmp_path, monkeypatch, mt, block, head):
+    a = _artifact(tmp_path, {"model_type": mt}, block)
+    assert mtp.find_head(a.path) is None
+    assert fit.mtp_head_bytes(a) == 0
+    monkeypatch.setitem(state.SERVED, "provider", None)
+    assert binding.bind_head(str(a.path)) is None
+    why = binding.DRAFT["why"]
+    assert block in why and "dspark_block_size" in why
+
+
+def test_one_head_is_unchanged(tmp_path):
+    _, _, head = FAMILIES[1]
+    a = _artifact(tmp_path, {"model_type": "qwen3_5"}, head=head)
+    assert mtp.find_head(a.path).path.name == head
+    assert fit.mtp_head_bytes(a) == HEAD_BYTES
+    assert mtp.unarmed_sidecars(a.path) == {}
+
+
+def test_a_vl_config_is_armed_by_its_text_config(tmp_path):
+    mt, block, head = FAMILIES[1]
+    on = _artifact(tmp_path / "on", {"model_type": mt, "text_config": {
+        "dspark_block_size": 4}}, block, head)
+    off = _artifact(tmp_path / "off", {"model_type": mt, "text_config": {
+        "hidden_size": 8}}, block, head)
+    assert mtp.find_head(on.path).path.name == block
+    assert mtp.find_head(off.path).path.name == head
+
+
+def test_a_family_with_no_head_registered_never_raises(tmp_path):
+    a = _artifact(tmp_path, {"model_type": "no_such_family"})
+    assert fit.mtp_head_bytes(a) == 0
+    write_safetensors(tmp_path / "mtp-head-q6.safetensors", ["fc.weight"],
+                      size=HEAD_BYTES)
+    assert fit.mtp_head_bytes(a) == HEAD_BYTES
+
+
+def test_an_explicit_unarmed_block_sidecar_still_raises(tmp_path,
+                                                        monkeypatch):
+    mt, block, head = FAMILIES[1]
+    _artifact(tmp_path, {"model_type": mt}, block, head)
+    model = SimpleNamespace(args=SimpleNamespace(model_type=mt))
+    monkeypatch.setattr(registry, "_block_on", lambda m, b: False)
+    with pytest.raises(ValueError, match="dspark_block_size"):
+        registry.load_head(model, sidecar=tmp_path / block)
+
+
+@pytest.mark.parametrize(("mt", "block", "head"), FAMILIES)
+def test_banner_resolve_fit_and_binding_name_the_same_head(
+        tmp_path, monkeypatch, capsys, mt, block, head):
+    a = _artifact(tmp_path, {"model_type": mt}, block, head)
+    loaded = {}
+
+    def load_head(model, sidecar=None):
+        loaded["name"] = sidecar.name
+        return object(), None
+    monkeypatch.setitem(state.SERVED, "provider",
+                        SimpleNamespace(model=object()))
+    monkeypatch.setattr(registry, "load_head", load_head)
+    assert binding.bind_head(str(a.path)) is not None
+    assert loaded["name"] == head
+    assert binding.DRAFT["why"].startswith(head)
+
+    monkeypatch.setattr(matmul_padding, "describe", lambda r: "")
+    serve._print_features(SimpleNamespace(a=a, draft=True, launch={},
+                                          kv_bits=None, vision=True,
+                                          rounding={}))
+    assert f"drafting   {head}" in capsys.readouterr().out
+
+    r = resolve.Resolution()
+    resolve.model_launch(r, a)
+    assert any("MTP" in k for k in r.env)
+    assert fit.mtp_head_bytes(a) == HEAD_BYTES

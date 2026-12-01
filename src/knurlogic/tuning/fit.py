@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from knurlogic.machine.artifact import MTP_HEAD_GLOB, Artifact, safetensors_header
+from knurlogic.machine.artifact import Artifact, safetensors_header
 from knurlogic.machine.units import GIB, gib
 from knurlogic.tuning import measured
 
@@ -326,10 +326,12 @@ def vision_freed_bytes(artifact: Artifact, kv_bits=None) -> int:
 
 
 def mtp_head_bytes(artifact: Artifact) -> int:
-    """The packed MTP head's bytes (its mtp-head*.safetensors sidecars):
-    what MTP off frees. 0 without one."""
-    return sum(f.stat().st_size for f in artifact.path.glob(MTP_HEAD_GLOB)
-               if f.is_file())
+    """The bytes of the drafting head that would load (engine/mtp
+    find_head's choice; other sidecars beside it never load): what MTP off
+    frees. 0 without one."""
+    from knurlogic.engine.mtp import find_head
+    head = find_head(artifact.path)
+    return head.bytes_on_disk if head is not None else 0
 
 
 def single_fit_check(artifact: Artifact, budget_bytes: int,

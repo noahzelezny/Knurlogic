@@ -19,6 +19,9 @@
   weight files only: adding, swapping or renaming a drafting head beside
   them no longer orphans every saved session. Saved prompt caches of
   models with a drafting head are rebuilt once after this update.
+* A folder with a block drafter's sidecar its config does not arm drafts
+  with the one-token head beside it, and the launch banner, resolver, fit
+  and binding all name that head; the fit counts only its bytes.
 
 ### Chat
 

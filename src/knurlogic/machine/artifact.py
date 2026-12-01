@@ -287,16 +287,18 @@ MTP_HEAD_GLOB = "mtp-head*.safetensors"
 MODEL_WEIGHTS_GLOB = "model*.safetensors"
 
 
-def mtp_head_file(path) -> Path | None:
-    """The first MTP head sidecar in the artifact at `path` whose header
-    holds tensors, or None."""
-    for f in sorted(Path(path).glob(MTP_HEAD_GLOB)):
+def has_mtp_sidecar(path) -> bool:
+    """Whether the artifact at `path` has an MTP head sidecar whose header
+    holds tensors: a listing's flag. Which one loads is engine/mtp
+    find_head's choice (it reads the family manifests, which machine/
+    does not import)."""
+    for f in Path(path).glob(MTP_HEAD_GLOB):
         try:
             if any(k != "__metadata__" for k in safetensors_header(f)):
-                return f
+                return True
         except (OSError, ValueError):
             continue
-    return None
+    return False
 
 
 def sampling_defaults(path, non_thinking: dict | None = None) -> dict:

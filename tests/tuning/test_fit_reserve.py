@@ -3,6 +3,7 @@ and a minimum context's KV free beyond its weights, and a placement that
 cannot is refused ("more space required")."""
 
 import pytest
+from safetensors_files import write_safetensors
 
 from knurlogic.tuning import fit, pipeline_split
 from knurlogic.tuning import placement as L
@@ -81,8 +82,8 @@ def _single(tmp_path, weights, head=0):
     with open(tmp_path / "model.safetensors", "wb") as f:
         f.truncate(weights)
     if head:
-        with open(tmp_path / "mtp-head.safetensors", "wb") as f:
-            f.truncate(head)
+        write_safetensors(tmp_path / "mtp-head.safetensors",
+                          ["fc.weight"], size=head)
     return Artifact.load(tmp_path)
 
 
