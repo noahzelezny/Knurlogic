@@ -64,8 +64,9 @@ def _named(artifact: str):
 
 
 def fit(artifact: str = "", draft: bool = True, vision: bool = True,
-        **_) -> dict[str, Any]:
-    """Will this artifact fit, with the arithmetic shown.
+        sets: dict | None = None, **_) -> dict[str, Any]:
+    """Will this artifact fit, with the arithmetic shown, under the launch
+    settings `sets` (its KV precision and long context size the room).
 
     Against `wired.load_budget()` -- the same number `settings` resolves
     against and `load` starts a server with, so the three cannot disagree.
@@ -96,9 +97,11 @@ def fit(artifact: str = "", draft: bool = True, vision: bool = True,
              - (0 if draft else mtp_head_bytes(a))
              - (0 if vision else vision_freed_bytes(a)))
     headroom = budget - holds
-    from knurlogic.tuning.checks import launch_fit
-    chk = launch_fit(a, {} if vision else {"KNURLOGIC_VISION": "off"},
-                     "default", draft, budget)
+    from knurlogic.tuning import context_window
+    from knurlogic.tuning.checks import launch_fit, launch_of
+    sets = {**(sets or {}), **({} if vision else {"KNURLOGIC_VISION": "off"})}
+    chk = launch_fit(a, sets, "default", draft, budget)
+    launch = launch_of(a, sets)
     fits = bool(budget) and headroom > 0 and chk["state"] != "cannot"
     low_headroom = fits and headroom < measured.low_headroom_bytes(budget)
     verdict = ("will not fit" if not fits else
@@ -125,8 +128,12 @@ def fit(artifact: str = "", draft: bool = True, vision: bool = True,
             f"{measured.PREFILL_CHUNK_LOW_HEADROOM} tokens and prefills one "
             f"prompt at a time. It loads; long prompts are slower to start."
             if low_headroom else ""),
-        # what a fit leaves to talk in (tuning/fit.context_room)
-        "room": room_for(holds, a.raw_config),
+        # what a fit leaves to talk in (tuning/fit.context_room), at the
+        # launch's KV precision and in the window it serves (YaRN's, where
+        # long context is on)
+        "room": room_for(holds, context_window.with_long_context(
+            a.raw_config, launch.get("long_context")),
+            kv_bits=launch.get("kv_bits")),
         "available_now_gib": round(b["available_bytes"] / GIB, 1),
         "working_set_gib": round(b["working_set_bytes"] / GIB, 1),
         "allowance_gib": round(b.get("allowance_bytes", 0) / GIB, 1),

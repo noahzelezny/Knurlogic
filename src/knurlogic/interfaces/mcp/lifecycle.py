@@ -100,7 +100,7 @@ def load(artifact: str = "", port: int = 0, tune: str = "default",
                 "note": "no flag overrides this; it is arithmetic."}
     from knurlogic.tuning.knobs import vision_of
     f = inspection.fit(artifact=artifact, draft=bool(draft),
-            vision=vision_of(dict(sets or {})))
+            vision=vision_of(dict(sets or {})), sets=dict(sets or {}))
     if not f["fits"]:
         return {"loaded": False, "refused": "will not fit",
                 "detail": f,

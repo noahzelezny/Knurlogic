@@ -2,7 +2,8 @@
 the MCP, a cluster job), so a value is refused the same way everywhere:
 one knob's value (check_knob), a request's knobs (clean_sets), a set of
 values on one artifact (refuse_sets), and a whole launch before a process
-starts (settings_refusal, launch_refusal, launch_fit).
+starts (settings_refusal, launch_refusal, launch_fit, and launch_of: the
+settings that launch runs with).
 """
 
 from __future__ import annotations
@@ -170,26 +171,34 @@ def launch_refusal(a, overrides, tune: str = "default") -> str | None:
             or None)
 
 
-def launch_fit(a, overrides, tune: str = "default", draft: bool = True,
-               budget_bytes: int | None = None) -> dict:
-    """`tuning.fit.single_fit_check` for a launch's settings against
-    `budget_bytes` (default: the load budget): the same check `run` makes,
-    so the MCP and the page can refuse before a process starts."""
-    from knurlogic.machine.memory import wired
+def launch_of(a, overrides, tune: str = "default") -> dict:
+    """The engine settings (knobs.engine_settings: kv_bits, long_context,
+    mtp, vision, ...) a launch of `a` with `overrides` runs with: the
+    context settled (settle_context), the saved preferences under them and
+    the preset's defaults beneath; {} where a setting is refused."""
     from knurlogic.tuning import preferences
-    from knurlogic.tuning.fit import single_fit_check
     from knurlogic.tuning.resolve import launch_settings
-    if budget_bytes is None:
-        budget_bytes = wired.load_budget()["bytes"]
     try:
         sets, _ = context_window.settle_context(
             a.model_type, a.raw_config,
             knobs.canonical_sets(dict(overrides or {})))
         sets = preferences.launch_sets(sets)
         tune = presets.preset_of(sets.get("KNURLOGIC_PRESET"), tune)
-        launch = launch_settings(a, tune, sets)
+        return launch_settings(a, tune, sets)
     except ValueError:
-        launch = {}
+        return {}
+
+
+def launch_fit(a, overrides, tune: str = "default", draft: bool = True,
+               budget_bytes: int | None = None) -> dict:
+    """`tuning.fit.single_fit_check` for a launch's settings against
+    `budget_bytes` (default: the load budget): the same check `run` makes,
+    so the MCP and the page can refuse before a process starts."""
+    from knurlogic.machine.memory import wired
+    from knurlogic.tuning.fit import single_fit_check
+    if budget_bytes is None:
+        budget_bytes = wired.load_budget()["bytes"]
+    launch = launch_of(a, overrides, tune)
     if launch.get("mtp") is False:
         draft = False
     return single_fit_check(a, budget_bytes, draft, launch.get("kv_bits"),

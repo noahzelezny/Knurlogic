@@ -264,6 +264,26 @@ def test_fit_reports_vision_capability(tmp_path, monkeypatch):
     assert mcp.fit(artifact=str(d))["vision_capable"] is False
 
 
+def test_fit_room_follows_the_launch_settings(tmp_path, monkeypatch):
+    """The load's fit report sizes its room as the launch runs: 8-bit KV
+    per token under KNURLOGIC_KV_BITS=8, and the YaRN window (trained x 4)
+    under KNURLOGIC_LONG_CONTEXT=yarn -- not the raw config's bf16 KV and
+    trained window."""
+    d = _artifact(tmp_path / "q35", model_type="qwen3_5_moe",
+                  max_position_embeddings=262144, num_hidden_layers=40,
+                  full_attention_interval=4, num_attention_heads=16,
+                  num_key_value_heads=2, head_dim=256)
+    monkeypatch.setattr("knurlogic.tuning.preferences.launch_sets",
+                        lambda s: s)
+    plain = mcp.fit(artifact=str(d))["room"]
+    launch = mcp.fit(artifact=str(d), sets={
+        "KNURLOGIC_KV_BITS": "8", "KNURLOGIC_LONG_CONTEXT": "yarn"})["room"]
+    assert plain["window"] == 262144
+    assert launch["window"] == 4 * 262144
+    assert launch["kv_bytes_per_token"] < plain["kv_bytes_per_token"]
+    assert "8-bit" in launch["kv_why"]
+
+
 def test_models_lists_vision_capability(tmp_path, monkeypatch):
     from knurlogic.machine.discover import Found
 

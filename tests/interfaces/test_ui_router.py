@@ -160,6 +160,30 @@ def test_models_carry_each_servers_own_entry(cluster):
         assert m["object"] == "model" and m["owned_by"] == "knurlogic"
 
 
+def test_models_relay_the_window_the_server_serves(tmp_path, monkeypatch):
+    """A yarn launch's /v1/models says trained x factor (App.window); the
+    page relays that number, not the artifact's trained window."""
+    from types import SimpleNamespace
+
+    from knurlogic.interfaces.http import openai as O
+    from knurlogic.interfaces.http import server as S
+
+    (tmp_path / "config.json").write_text(json.dumps(
+        {"model_type": "qwen3_5_moe", "text_config": {
+            "model_type": "qwen3_5_moe_text",
+            "max_position_embeddings": 262144}}))
+    monkeypatch.delenv("KNURLOGIC_CONTEXT_LENGTH", raising=False)
+    monkeypatch.setenv("KNURLOGIC_LONG_CONTEXT", "yarn")
+    app = S.App.__new__(S.App)
+    app.scheduler = SimpleNamespace(host=SimpleNamespace(path=str(tmp_path)))
+    served = O.models_document({"id": "q35"}, None, app.window())
+    monkeypatch.setattr(page_router, "chat_targets", lambda: {"http://srv"})
+    monkeypatch.setattr(page_nodes, "PEERS", None)
+    page_router._ROUTES.update(at=0.0, all={})
+    doc = page_router.route_models_document(fetch=lambda url, timeout: served)
+    assert [m["context_length"] for m in doc["data"]] == [4 * 262144]
+
+
 def test_the_browser_guard_applies_to_the_router(cluster):
     page, _, _, seen = cluster
     code, _, raw = _post(page + "/v1/messages", {"model": "glm-peer"},

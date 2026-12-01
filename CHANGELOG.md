@@ -40,6 +40,14 @@
   whose answer would keep deliberating waits for the next break, at most
   twice. Every check is in `usage.knurlogic.thinking.auto`.
 
+### Memory
+
+* The context window a server reports follows its launch: `/v1/models`,
+  Ollama's show and the page's model list say the cap
+  (`KNURLOGIC_CONTEXT_LENGTH`) or, with `KNURLOGIC_LONG_CONTEXT=yarn`, the
+  trained window times the YaRN factor; and the room a fit or a preview
+  reports is counted at the launch's KV precision in that window.
+
 ### Page
 
 * Clicking "Update available" now says "Command copied", so it is clear
