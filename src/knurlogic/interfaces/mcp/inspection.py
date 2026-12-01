@@ -100,8 +100,8 @@ def fit(artifact: str = "", draft: bool = True, vision: bool = True,
     from knurlogic.tuning import context_window
     from knurlogic.tuning.checks import launch_fit, launch_of
     sets = {**(sets or {}), **({} if vision else {"KNURLOGIC_VISION": "off"})}
-    chk = launch_fit(a, sets, "default", draft, budget)
     launch = launch_of(a, sets)
+    chk = launch_fit(a, sets, "default", draft, budget, launch)
     fits = bool(budget) and headroom > 0 and chk["state"] != "cannot"
     low_headroom = fits and headroom < measured.low_headroom_bytes(budget)
     verdict = ("will not fit" if not fits else

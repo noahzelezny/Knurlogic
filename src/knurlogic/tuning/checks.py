@@ -190,15 +190,18 @@ def launch_of(a, overrides, tune: str = "default") -> dict:
 
 
 def launch_fit(a, overrides, tune: str = "default", draft: bool = True,
-               budget_bytes: int | None = None) -> dict:
+               budget_bytes: int | None = None,
+               launch: dict | None = None) -> dict:
     """`tuning.fit.single_fit_check` for a launch's settings against
     `budget_bytes` (default: the load budget): the same check `run` makes,
-    so the MCP and the page can refuse before a process starts."""
+    so the MCP and the page can refuse before a process starts. `launch`:
+    launch_of's answer when the caller already has it."""
     from knurlogic.machine.memory import wired
     from knurlogic.tuning.fit import single_fit_check
     if budget_bytes is None:
         budget_bytes = wired.load_budget()["bytes"]
-    launch = launch_of(a, overrides, tune)
+    if launch is None:
+        launch = launch_of(a, overrides, tune)
     if launch.get("mtp") is False:
         draft = False
     return single_fit_check(a, budget_bytes, draft, launch.get("kv_bits"),
