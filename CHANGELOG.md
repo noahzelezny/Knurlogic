@@ -10,6 +10,13 @@
   and verifies it in one forward. The sidecar is trained by VQ Lab; a
   sidecar that disagrees with the config is refused with both sides named.
 
+### Prompt cache
+
+* A model's identity, which keys its saved prompt caches, covers its own
+  weight files only: adding, swapping or renaming a drafting head beside
+  them no longer orphans every saved session. Saved prompt caches of
+  models with a drafting head are rebuilt once after this update.
+
 ### Chat
 
 * `continue_final_message` continues the last assistant message instead of

@@ -21,7 +21,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from knurlogic.engine.model import weight_files
-from knurlogic.machine.artifact import MTP_HEAD_GLOB, safetensors_header
+from knurlogic.machine.artifact import (
+    MODEL_WEIGHTS_GLOB,
+    MTP_HEAD_GLOB,
+    safetensors_header,
+)
 from knurlogic.machine.units import GIB
 
 #: What `vqlab mtp-pack` names its sidecar. Other names are read too -- the
@@ -133,7 +137,7 @@ def graft_weights(path) -> int:
     model glob. One artifact on this disk has them.
     """
     try:
-        keys = set(weight_files.weight_map(path, "model*.safetensors"))
+        keys = set(weight_files.weight_map(path, MODEL_WEIGHTS_GLOB))
     except (OSError, ValueError, struct.error):
         keys = set()
     keys.discard("__metadata__")

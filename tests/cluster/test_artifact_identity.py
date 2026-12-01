@@ -316,3 +316,42 @@ def test_the_pickers_splits_are_kept_on_disk_under_the_identity(
     # offering tensor from the cache)
     monkeypatch.setattr(D, "_RULES", ["other-build"])
     assert D._splits(f) == {"splits": ["pipeline"]} and len(calls) == 3
+
+
+def test_sidecars_beside_the_weights_are_not_the_identity(tmp_path):
+    a = _art(tmp_path, "a", b"\x01")
+    before = A.identity(a)
+    for name in ("mtp-head-q6.safetensors", "mtp-head-dspark.safetensors",
+                 "shipped-mtp-head-q6.safetensors"):
+        _shard(a / name, b"\x02")
+        assert A.identity(a) == before, name
+    _shard(a / "mtp-head-q6.safetensors", b"\x03")           # replaced
+    (a / "mtp-head-dspark.safetensors").rename(a / "mtp-head-old.safetensors")
+    (a / "shipped-mtp-head-q6.safetensors").unlink()
+    assert A.identity(a) == before
+
+
+def test_weights_index_and_config_are_the_identity(tmp_path):
+    a = _art(tmp_path, "a", b"\x01")
+    _shard(a / "mtp-head-q6.safetensors", b"\x02")
+    seen = {A.identity(a)}
+    _shard(a / "model-00001-of-00001.safetensors", b"\x04")
+    seen.add(A.identity(a))
+    (a / "model.safetensors.index.json").write_text('{"weight_map": {"w": 1}}')
+    seen.add(A.identity(a))
+    (a / "config.json").write_text('{"model_type": "y"}')
+    seen.add(A.identity(a))
+    assert len(seen) == 4
+
+
+def test_a_single_file_model_ignores_sidecars(tmp_path):
+    d = tmp_path / "one"
+    d.mkdir()
+    (d / "config.json").write_text('{"model_type": "x"}')
+    _shard(d / "model.safetensors", b"\x01")
+    before = A.identity(d)
+    assert before
+    _shard(d / "mtp-head-q6.safetensors", b"\x02")
+    assert A.identity(d) == before
+    _shard(d / "model.safetensors", b"\x05")
+    assert A.identity(d) != before

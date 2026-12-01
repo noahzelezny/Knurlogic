@@ -282,6 +282,9 @@ def safetensors_header(path, cap: int = SAFETENSORS_HEADER_CAP) -> dict:
 #: the packed MTP head's sidecar files beside an artifact (engine/mtp builds
 #: and binds them; this is only where they are)
 MTP_HEAD_GLOB = "mtp-head*.safetensors"
+#: the trunk's weight files: what mlx-lm's loader globs (engine/model/
+#: load_model). Heads and spare sidecars beside them fall outside it.
+MODEL_WEIGHTS_GLOB = "model*.safetensors"
 
 
 def mtp_head_file(path) -> Path | None:
@@ -357,8 +360,9 @@ _DISK = DiskCache("identities.json", valid=lambda v: isinstance(v, str))
 
 
 def _shards(p: Path) -> list:
-    return sorted((f for f in p.iterdir()
-                   if f.suffix == ".safetensors" and f.is_file()),
+    """The trunk's weight files in `p` (MODEL_WEIGHTS_GLOB), by name: a
+    drafting head or a renamed spare beside them is not the model."""
+    return sorted((f for f in p.glob(MODEL_WEIGHTS_GLOB) if f.is_file()),
                   key=lambda f: f.name)
 
 
@@ -389,7 +393,8 @@ def _shard_digest(f: Path, size: int) -> bytes:
 
 def identity(path) -> str:
     """16 hex of sha256(config.json + model.safetensors.index.json + each
-    shard's name, size, header and sampled data + each shipped *.py's name
+    trunk weight shard's (`_shards`; never a drafting head, whose KV is
+    not the trunk's) name, size, header and sampled data + each shipped *.py's name
     and text); "" when there is no
     config.json. Cached per path until config.json, the index, any shard
     or any *.py changes (size, mtime or ctime -- this machine's own view,
