@@ -879,6 +879,8 @@ class MTPBatchGenerator(BatchGenerator):
             self._stats["steps"] = self._stats.get("steps", 0) + rs.steps
             self._stats["accepted"] = (self._stats.get("accepted", 0)
                                        + rs.accepted)
+            self._stats["committed_drafts"] = (
+                self._stats.get("committed_drafts", 0) + rs.committed)
         self._batch.remove([u for u, _, _ in finished])
 
     # ------------------------------------------------------ the rest of the

@@ -535,10 +535,9 @@ class BlockBatch(MTPBatch):
             nxt = [d_all[i][m] if acc[i] > m else int(tt[i][m].item())
                    for i in range(B)]
 
-            n_live = sum(live)
-            if n_live:
-                frac = sum(acc[i] for i in range(B) if live[i]) / (n_live * K)
-                self.acc_est = 0.9 * self.acc_est + 0.1 * frac
+            if any(live):
+                # the drafts this step commits, of the K it verified
+                self.acc_est = 0.9 * self.acc_est + 0.1 * m / K
             for i in range(B):
                 if live[i]:
                     self.steps[i] += 1
@@ -628,7 +627,8 @@ class BlockBatch(MTPBatch):
                 uid=self.uids[i],
                 tokens=[Emitted(token=tok, from_draft=False, finish=finish,
                                 logits=self.row_t1[i])],
-                accepted=self.accepted[i], steps=self.steps[i]))
+                accepted=self.accepted[i], steps=self.steps[i],
+                committed=self.committed[i]))
             if finish is None:
                 keep.append(i)
         row_t1 = lg[:, 0]

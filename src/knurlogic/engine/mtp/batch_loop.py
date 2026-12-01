@@ -139,9 +139,13 @@ class Emitted:
 class RowStep:
     uid: int
     tokens: list[Emitted]
-    #: running per-row acceptance: (accepted drafts, speculative steps)
+    #: running per-row acceptance: (accepted drafts, speculative steps).
+    #: `accepted` is the head's verdicts; `committed` the drafts that went
+    #: out as tokens (a batch rolled back by one row's rejection commits
+    #: none of its rows' accepted drafts: they are fed again, plain)
     accepted: int
     steps: int
+    committed: int = 0
 
 
 def apply(row: mx.array, procs, emitted) -> mx.array:
@@ -547,6 +551,7 @@ class MTPBatch:
         self.emitted: list[list[int]] = []
         self.drafts: list[bool] = []
         self.accepted: list[int] = []
+        self.committed: list[int] = []
         self.steps: list[int] = []
         self.n_prompt: list[int] = []
         self.rope_delta: list[int] = []
@@ -687,6 +692,7 @@ class MTPBatch:
             self.emitted.append([])
             self.drafts.append(r.drafts)
             self.accepted.append(0)
+            self.committed.append(0)
             self.steps.append(0)
             self.n_prompt.append(r.n_prompt)
             self.rope_delta.append(r.rope_delta)
@@ -703,6 +709,7 @@ class MTPBatch:
         self.emitted = [self.emitted[i] for i in keep]
         self.drafts = [self.drafts[i] for i in keep]
         self.accepted = [self.accepted[i] for i in keep]
+        self.committed = [self.committed[i] for i in keep]
         self.steps = [self.steps[i] for i in keep]
         self.n_prompt = [self.n_prompt[i] for i in keep]
         self.rope_delta = [self.rope_delta[i] for i in keep]
@@ -888,13 +895,13 @@ class MTPBatch:
             # t1 alone commits: back to before the verify, and a plain
             # step whose next tokens are the t2s (each the target's token
             # at that position: accepted, corrected or its own)
-            self._tally(live, ok_flags)
+            self._tally(live, ok_flags, [False] * B)
             restore(self.cache, csnap)
             return self._plain_step(then=t2)
 
         # --- rollback if anyone rejected: t1 stays, t2 is fed ------------
         if all(ok_flags):
-            self._tally(live, ok_flags)
+            self._tally(live, ok_flags, ok_flags)
             release(self.cache, csnap)
         else:
             h_v = self.get_h() if self.any_drafting else None
@@ -902,12 +909,12 @@ class MTPBatch:
                 # the caches hold t1 and the verify's first position is
                 # t1's: its logits and hidden state are a plain step's, so
                 # t1 commits with no forward and t2 goes first next step.
-                # No draft committed: a row that accepted feeds its t2 as
-                # the next step's t1, and it is not counted as accepted
-                self._tally(live, [False] * B)
+                # No draft commits: a row that accepted feeds its t2 as
+                # the next step's t1, a plain token
+                self._tally(live, ok_flags, [False] * B)
                 return self._commit_t1(
                     lg2[:, 0], None if h_v is None else h_v[:, :1], t2)
-            self._tally(live, ok_flags)
+            self._tally(live, ok_flags, ok_flags)
             lg2 = self.model(mx.stack([self.t1, t2], axis=1),
                              cache=self.cache, **pos2)
 
@@ -956,9 +963,11 @@ class MTPBatch:
         self.row_t1 = row_t1
         return out
 
-    def _tally(self, live, landed) -> None:
-        """Count one drafting step for every live row, and its draft as
-        accepted where `landed`: accepted AND committed by this step."""
+    def _tally(self, live, verdicts, landed) -> None:
+        """Count one drafting step for every live row and its draft's
+        verdict (the head's hit rate); `acc_est` follows `landed`, the
+        drafts this step commits, which is what drafting pays by. (The
+        committed drafts themselves are counted as they go out: `_emit`.)"""
         n_live = sum(live)
         if n_live:
             frac = sum(int(ok) for ok, on in zip(landed, live) if on) / n_live
@@ -966,7 +975,7 @@ class MTPBatch:
         for i, on in enumerate(live):
             if on:
                 self.steps[i] += 1
-                self.accepted[i] += int(landed[i])
+                self.accepted[i] += int(verdicts[i])
 
     def _verdicts(self, B: int, live, d2, qs, lg2, judge: bool):
         """Each row's verdict on its draft from the verify's first logits.
@@ -1033,8 +1042,10 @@ class MTPBatch:
                                     finish=finish, logits=row))
                 if finish is not None:
                     break
+            self.committed[i] += sum(t.from_draft for t in toks)
             out.append(RowStep(uid=self.uids[i], tokens=toks,
-                               accepted=self.accepted[i], steps=self.steps[i]))
+                               accepted=self.accepted[i], steps=self.steps[i],
+                               committed=self.committed[i]))
             if finish is None:
                 keep.append(i)
         return out, keep
@@ -1118,7 +1129,8 @@ class MTPBatch:
                 uid=self.uids[i],
                 tokens=[Emitted(token=tok, from_draft=False, finish=finish,
                                 logits=self.row_t1[i])],
-                accepted=self.accepted[i], steps=self.steps[i]))
+                accepted=self.accepted[i], steps=self.steps[i],
+                committed=self.committed[i]))
             if finish is None:
                 keep.append(i)
 

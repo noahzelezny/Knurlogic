@@ -308,27 +308,37 @@ def test_a_step_that_raises_leaves_nothing_recording(monkeypatch):
     assert seen and all(getattr(c, "spec", None) is None for c in seen)
 
 
-def test_a_draft_counts_as_accepted_only_when_it_commits(monkeypatch):
-    """Three rows at vocab 8, where drafts are often accepted: when one
-    row rejects, the batch rolls back to t1 and every row's t2 is fed
-    again as a plain token, so a row's accepted count is its tokens
-    emitted from a draft (one more at most: a step cut at its last
-    token)."""
+def test_committed_drafts_are_the_tokens_that_went_out_from_a_draft(
+        monkeypatch):
+    """Three rows at vocab 8, where drafts are often accepted. `accepted`
+    is the head's verdicts; `committed` the drafts that went out as tokens,
+    fewer in a batch: when one row rejects, every row rolls back to t1 and
+    feeds its t2 again as a plain token. Status carries both."""
+    from knurlogic.engine.mtp import binding
     from knurlogic.engine.mtp.batch_generator import MTPBatchGenerator
     monkeypatch.setenv("KNURLOGIC_MTP_BATCH_MAX_ROWS", "8")
     model, head, prompts = TB._tiny(8)
-    gen = MTPBatchGenerator(model, head, stats={}, prefill_step_size=16)
-    step, drafted, counted = gen._batch.step, {}, {}
+    stats: dict = {}
+    gen = MTPBatchGenerator(model, head, stats=stats, prefill_step_size=16)
+    step, drafted, last = gen._batch.step, {}, {}
 
     def watched():
         out = step()
         for rs in out:
             drafted[rs.uid] = drafted.get(rs.uid, 0) + sum(
                 e.from_draft for e in rs.tokens)
-            counted[rs.uid] = rs.accepted
+            last[rs.uid] = rs
         return out
     gen._batch.step = watched
     TB._run(gen, prompts, 60)
-    assert len(counted) == 3 and sum(drafted.values()) > 0
-    for uid, n in counted.items():
-        assert drafted[uid] <= n <= drafted[uid] + 1, (uid, n, drafted[uid])
+    assert len(last) == 3
+    for uid, rs in last.items():
+        assert rs.committed == drafted[uid]
+        assert rs.committed <= rs.accepted <= rs.steps
+    assert 0 < stats["committed_drafts"] == sum(drafted.values())
+    assert stats["committed_drafts"] < stats["accepted"]
+    monkeypatch.setattr(binding, "DRAFT", dict(binding.DRAFT, **stats))
+    shown = binding.drafting_status()
+    assert shown["acceptance"] == stats["accepted"] / stats["steps"]
+    assert shown["committed_per_step"] == (
+        stats["committed_drafts"] / stats["steps"])

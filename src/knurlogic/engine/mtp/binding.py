@@ -12,6 +12,7 @@ from __future__ import annotations
 #: Drafting: the bound head and its counters.
 DRAFT: dict = {"head": None, "spec": None, "why": "", "on": False,
                "requests": 0, "steps": 0, "accepted": 0,
+               "committed_drafts": 0,
                "batch_installed": False}
 
 # An artifact that ships a multi-token-prediction head carries weights mlx-lm
@@ -27,7 +28,11 @@ def drafting_status() -> dict:
     spec = d.pop("spec", None)
     d.pop("batch_installed", None)
     d["family"] = getattr(spec, "name", "")
+    # the head's hit rate, and the drafts that went out as tokens per step
+    # (lower in a batch: one row's rejection rolls every row back)
     d["acceptance"] = (d["accepted"] / d["steps"]) if d["steps"] else None
+    d["committed_per_step"] = ((d["committed_drafts"] / d["steps"])
+                               if d["steps"] else None)
     d["drafts_now"] = bool(d["on"])
     return d
 
@@ -44,7 +49,7 @@ def bind_head(model_path: str):
 
     # a new model's counters start at zero: after a switch to one with no
     # head, /status.json showed the previous model's acceptance as current
-    DRAFT.update(steps=0, accepted=0)
+    DRAFT.update(steps=0, accepted=0, committed_drafts=0)
     found = find_head(model_path)
     if found is None:
         DRAFT.update(on=False, why="; ".join(
