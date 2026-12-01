@@ -706,11 +706,8 @@ class Scheduler(MemoryGuard, PromptCacheCommands):
         self._tx, self._tx_home = transients.empty(), None
         if not path or not (ident := identity(path)):
             return
-        link = getattr(self.tensor, "link", None)
-        var = transients.variant(
-            getattr(self.host, "kv_bits", None),
-            int(getattr(link, "rank", 0) or 0),
-            int(getattr(self.tensor, "world", 1) or 1))
+        var = transients.variant(getattr(self.host, "kv_bits", None),
+                                 getattr(self.host, "cache_layout", None))
         self._tx_home = (path, ident, var)
         self._tx = transients.load(path, ident, var)
 

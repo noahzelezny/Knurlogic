@@ -48,7 +48,7 @@ def test_saved_lines_read_back_after_a_reload(tmp_path):
     assert transients.load(tmp_path / "m", "id-a", var) == lines
 
 
-def test_another_identity_kv_bits_or_rank_does_not_see_them(tmp_path):
+def test_another_identity_kv_bits_or_split_does_not_see_them(tmp_path):
     transients.save(tmp_path / "m", "id-a", transients.variant(None),
                     _lines(prefill=[(4096, GIB)]))
     _reread()
@@ -57,8 +57,27 @@ def test_another_identity_kv_bits_or_rank_does_not_see_them(tmp_path):
                            transients.variant(None)) == none
     assert transients.load(tmp_path / "m", "id-a",
                            transients.variant(4)) == none
+    tensor = {"split": "tensor", "world": 2, "rank": 1}
     assert transients.load(tmp_path / "m", "id-a",
-                           transients.variant(None, 1, 2)) == none
+                           transients.variant(None, tensor)) == none
+
+
+def test_a_pipeline_stage_is_its_own_variant(tmp_path):
+    """The same Mac can hold another layer range next load: a stage's
+    lines are not another range's, nor a whole model's."""
+    stage = {"split": "pipeline", "world": 2, "rank": 1,
+             "bounds": [[0, 30], [30, 60]]}
+    other = {**stage, "bounds": [[0, 20], [20, 60]]}
+    transients.save(tmp_path / "m", "id-a", transients.variant(None, stage),
+                    _lines(prefill=[(4096, GIB)]))
+    _reread()
+
+    def load(layout):
+        return transients.load(tmp_path / "m", "id-a",
+                               transients.variant(None, layout))
+    assert load(stage) == _lines(prefill=[(4096, GIB)])
+    assert load(other) == transients.empty()
+    assert load(None) == transients.empty()
 
 
 def test_a_corrupt_file_is_ignored_with_one_line(cache_dir, tmp_path,

@@ -7,8 +7,9 @@ A line is {bucket: (x, bytes)}: "decode" keyed by the context a step
 spans, "prefill" by that context x chunk / UNIT_CHUNK (prefill_x). The
 lines persist in <cache_dir>/transients.json (machine/disk_cache) keyed by
 the model's folder and stamped with its identity (machine/artifact: the
-weight files), one entry per variant -- the KV precision and the rank of
-a tensor split, both of which change what a step holds. The knurlogic
+weight files), one entry per variant -- the KV precision and this rank's
+part of a split (tensor or pipeline, a pipeline stage's layer range
+included), both of which change what a step holds. The knurlogic
 version is not in the key: it changes with every deploy, and the guard
 keeps the largest sample per bucket, so a stale line errs high.
 """
@@ -90,10 +91,16 @@ def record(samples: dict, x: int, nbytes: int) -> bool:
     return True
 
 
-def variant(kv_bits=None, rank: int = 0, world: int = 1) -> str:
+def variant(kv_bits=None, layout: dict | None = None) -> str:
     """The part of the key past the model: what else changes a step's
-    transient on the same weights."""
-    return f"kv{kv_bits or 'full'}/rank{rank}of{world}"
+    transient on the same weights -- the KV precision and this rank's part
+    of a split (the host's `cache_layout`, as the disk prompt cache keys
+    it: split kind, world, rank, and a pipeline's layer bounds); None is
+    the whole model."""
+    import json
+    part = json.dumps(layout or {"split": "none"}, sort_keys=True,
+                      separators=(",", ":"))
+    return f"kv{kv_bits or 'full'}/{part}"
 
 
 def _valid(v) -> bool:
@@ -147,7 +154,7 @@ def flush() -> None:
 
 
 def for_model(path, kv_bits=None) -> dict:
-    """The lines saved for the model folder at `path`, served on one Mac
-    at `kv_bits`."""
+    """The lines saved for the model folder at `path`, served whole on
+    one Mac at `kv_bits`."""
     from knurlogic.machine.artifact import identity
     return load(path, identity(path), variant(kv_bits))
