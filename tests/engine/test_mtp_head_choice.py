@@ -67,6 +67,8 @@ def test_an_unarmed_block_alone_is_no_drafting_with_the_reason(
     assert mtp.find_head(a.path) is None
     assert fit.mtp_head_bytes(a) == 0
     monkeypatch.setitem(state.SERVED, "provider", None)
+    # binding writes the module's DRAFT: a copy, so no other test sees it
+    monkeypatch.setattr(binding, "DRAFT", dict(binding.DRAFT))
     assert binding.bind_head(str(a.path)) is None
     why = binding.DRAFT["why"]
     assert block in why and "dspark_block_size" in why
@@ -120,6 +122,9 @@ def test_banner_resolve_fit_and_binding_name_the_same_head(
     monkeypatch.setitem(state.SERVED, "provider",
                         SimpleNamespace(model=object()))
     monkeypatch.setattr(registry, "load_head", load_head)
+    # binding writes the module's DRAFT: a copy, so the fake head bound
+    # here never reaches another test's scheduler
+    monkeypatch.setattr(binding, "DRAFT", dict(binding.DRAFT))
     assert binding.bind_head(str(a.path)) is not None
     assert loaded["name"] == head
     assert binding.DRAFT["why"].startswith(head)
