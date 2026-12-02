@@ -16,6 +16,9 @@
   output is still the target's. Greedy and seeded rows are unchanged.
 * A drafting step is lighter: the head projects only its last position to
   the vocabulary (same logits).
+* A block drafting step waits less: the chained head's drafts and the
+  head's pass over the committed tokens run on the GPU while the next work
+  is built, and greedy verdicts are read in one argmax (same tokens).
 * The Qwen3.5 / 3.6 MTP head (`mtp-head-q6.safetensors`) can draft a block
   of 2 to 4 tokens a step by chaining itself, each further draft from its
   own previous output and token, verified in one forward like a DSpark

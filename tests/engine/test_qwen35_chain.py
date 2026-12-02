@@ -320,3 +320,40 @@ def test_chained_drafts_are_committed_not_only_drafted(k, monkeypatch):
     TB._run(gen, prompts[:1], 60)
     assert max(most) >= 2
     assert stats["committed_drafts"] > 0
+
+
+def test_greedy_verdicts_in_one_argmax_match_the_per_position_loop():
+    """BlockBatch._block_verdicts' greedy path (one argmax over every
+    position) reads back the same verdicts and tokens as its per-position
+    loop, ties included; a no-op processor forces the loop."""
+    from types import SimpleNamespace
+
+    from knurlogic.engine.mtp.batch_loop import RowParams
+    from knurlogic.engine.mtp.block_loop import BlockBatch
+    mx.random.seed(3)
+    B, K, V = 3, 2, 16
+    lg = mx.random.randint(0, 4, (B, K + 1, V)).astype(mx.float32)
+    d = mx.argmax(lg[:, :K], axis=-1).astype(mx.int32)
+    d = mx.where(mx.array([[True, True], [False, True], [True, False]]),
+                 d, (d + 1) % V)
+    live = [True, True, False]
+
+    def verdicts(procs):
+        rows = [RowParams(max_tokens=9, dist=None, processors=list(procs),
+                          eos=set()) for _ in range(B)]
+        fake = SimpleNamespace(params=rows, emitted=[[1, 2]] * B,
+                               t1=mx.zeros((B,), mx.int32))
+        oks, tt, lazy = BlockBatch._block_verdicts(fake, B, live, d, None,
+                                                   lg, True)
+        mx.eval(*lazy)
+        return BlockBatch._verdict_values(oks, tt)
+
+    one = verdicts([])
+    loop = verdicts([lambda hist, row: row])
+    assert isinstance(one[0][0][0], bool) and isinstance(one[1][0][0], int)
+    for i in range(B):
+        # the loop stops a row that does not draft at its first token
+        n = len(loop[1][i])
+        assert one[1][i][:n] == loop[1][i]
+        if live[i]:
+            assert one[0][i] == loop[0][i][:K]

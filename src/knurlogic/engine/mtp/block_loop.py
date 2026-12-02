@@ -435,7 +435,8 @@ class BlockBatch(MTPBatch):
         """(d [B, K'] int32, the draft distributions per row and position,
         the confidence scores [B, K] float32 or None). A block head drafts
         all K (K' = K); a chained head drafts the `k_verify` the step
-        verifies, evaluated here, before the verify is built."""
+        verifies, started here (mx.async_eval): the GPU runs the chain
+        while Python builds the verify, which a blocking eval left idle."""
         head = self.head
         K = self.block_size
         qs: list[list] = [[None] * K for _ in range(B)]
@@ -469,7 +470,7 @@ class BlockBatch(MTPBatch):
         if self.carries_draft:
             head.draft(self.draft_row, self.hcache, pick, k_verify)
             d = mx.stack(cols, axis=1)
-            mx.eval(d)
+            mx.async_eval(d)
             return d, qs, None
         x, base = head.block(self.t1, self.hcache)
         prev = self.t1.astype(mx.int32)
@@ -486,8 +487,16 @@ class BlockBatch(MTPBatch):
     def _block_verdicts(self, B: int, live, d, qs, lg, judge: bool):
         """Every row's verdicts on its K drafts at once. -> (oks, tt, the
         lazy arrays to evaluate): oks[i][k] whether d_k stands, tt[i][k]
-        the target's token at that position (k == K the bonus row)."""
+        the target's token at that position (k == K the bonus row); read
+        back by `_verdict_values` once evaluated. Greedy rows with no
+        processors take one argmax over every position: the same tokens
+        as the per-position loop, in two arrays [B, K] and [B, K + 1]."""
         K = int(d.shape[1])
+        if judge and all(p.dist is None and not p.processors
+                         for p in self.params):
+            tt_a = mx.argmax(lg, axis=-1).astype(mx.int32)
+            ok_a = tt_a[:, :K] == d
+            return ok_a, tt_a, [ok_a, tt_a]
         oks, tt, lazy = [], [], []
         for i in (range(B) if judge else ()):
             p = self.params[i]
@@ -527,6 +536,16 @@ class BlockBatch(MTPBatch):
             tt.append(tt_i)
         return oks, tt, lazy
 
+    @staticmethod
+    def _verdict_values(oks, tt) -> tuple[list, list]:
+        """`_block_verdicts`' oks and tt, evaluated, as Python bools and
+        ints: two reads of the arrays (greedy) or one per verdict."""
+        if isinstance(oks, mx.array):
+            return oks.tolist(), tt.tolist()
+        return ([[bool(o.item()) if isinstance(o, mx.array) else o
+                  for o in r] for r in oks],
+                [[int(t.item()) for t in r] for r in tt])
+
     def _block_step(self, B: int, pre) -> list[RowStep]:
         """`pre`: (d [B, K'], qs), the K' drafts this step verifies (qs
         None on a follower, which never judges)."""
@@ -548,12 +567,19 @@ class BlockBatch(MTPBatch):
         # --- verdicts, every position at once: oks[i][k] says whether d_k
         # stands, tt[i][k] is the target's token at that position ---------
         oks, tt, lazy = self._block_verdicts(B, live, d, qs, lg, judge)
+        # whether each position's logits are finite, every position a row
+        # may commit (t1 and the K drafts): read with the verdicts, so the
+        # step's last sync waits on nothing mark() needs
+        fin = mx.stack([finite_rows(self.row_t1)]
+                       + [finite_rows(lg[:, k]) for k in range(K)], axis=1)
+        lazy.append(fin)
         if judge:
             # one sync for the verify, its verdicts, the drafts and the
             # confidence prediction (_record_accept reads it back)
             if isinstance(self._pred, mx.array):
                 lazy.append(self._pred)
             mx.eval(*lazy)
+            oks, tt = self._verdict_values(oks, tt)
         t1_list = self.t1.tolist()
         d_all = d.tolist()
         m, nxt = 0, [0] * B
@@ -562,7 +588,7 @@ class BlockBatch(MTPBatch):
             for i in range(B):
                 a = 0
                 if live[i]:
-                    while a < K and bool(oks[i][a].item()):
+                    while a < K and oks[i][a]:
                         a += 1
                 acc.append(a)
             m = min(acc)
@@ -573,7 +599,7 @@ class BlockBatch(MTPBatch):
                 if end is not None:
                     m = min(m, end)
             # the token each row puts at position m (module docstring)
-            nxt = [d_all[i][m] if acc[i] > m else int(tt[i][m].item())
+            nxt = [d_all[i][m] if acc[i] > m else tt[i][m]
                    for i in range(B)]
 
             if any(live):
@@ -587,7 +613,7 @@ class BlockBatch(MTPBatch):
             # a tensor follower's verify holds every layer's all_sum, which
             # rank 0 has just run for its verdicts: they go before B2's
             # all_gather (a pipeline follower's zeros cost nothing)
-            mx.eval(lg)
+            mx.eval(lg, fin)
         self._prof("verdict")
         if self.coord is not None:
             # B2: rank 0's count and next tokens drive every rank's replay
@@ -609,9 +635,6 @@ class BlockBatch(MTPBatch):
             h_c = self.get_h()
             self._prof("replay", h_c)
 
-        fin = mx.stack([finite_rows(self.row_t1)]
-                       + [finite_rows(lg[:, k]) for k in range(m)], axis=1)
-
         # --- emit --------------------------------------------------------
         out, keep = self._emit([
             [(t1_list[i], False, self.row_t1[i])]
@@ -620,9 +643,10 @@ class BlockBatch(MTPBatch):
 
         row_next = lg[:, m]
         self.filter(keep)
+        # fin was evaluated with the verdicts; a row's tokens past its
+        # commit take no flag (mark zips)
+        mark(out, fin)
         if not keep:
-            mx.eval(fin)
-            mark(out, fin)
             return out
         idx = mx.array(keep)
         t_next = mx.array([nxt[i] for i in keep], dtype=mx.int32)
@@ -631,13 +655,19 @@ class BlockBatch(MTPBatch):
             # position: its drafts, then the next t1
             nxt_ids = (mx.concatenate([d[idx, :m], t_next[:, None]], axis=1)
                        if self.carries_draft else None)
-            mx.eval(t_next, fin, *self._advance(h_c[idx], nxt_ids))
-            self._prof("advance")
+            want = [t_next, *self._advance(h_c[idx], nxt_ids)]
+            if self.coord is None:
+                # nothing this step returns reads them: the head's pass
+                # runs while the caller handles the tokens and the next
+                # step is built. A split keeps its ranks in lockstep
+                mx.async_eval(*want)
+            else:
+                mx.eval(*want)
+            self._prof("advance", *want)
         else:
             # a tensor follower: the replay's all_sums, as rank 0's head
             # cache runs them (its captured hidden state, mirror_hidden)
-            mx.eval(t_next, fin, *([h_c] if h_c is not None else []))
-        mark(out, fin)
+            mx.eval(t_next, *([h_c] if h_c is not None else []))
         self.t1 = t_next
         self.row_t1 = row_next[idx]
         return out
