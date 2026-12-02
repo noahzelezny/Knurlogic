@@ -90,11 +90,19 @@ RECHECK_EVERY = 96
 #: a recheck that confirms the winner doubles the wait before the next one
 #: (per width), up to this many base intervals; a flip resets it
 RECHECK_BACKOFF_MAX = 64
+#: the most of the time a recheck's steps of the losing regime may cost
+#: over the winner's: EXPLORE_STEPS steps that lose (ratio - 1) each wait
+#: at least EXPLORE_STEPS * (ratio - 1) / PROBE_SHARE steps. Chained drafting
+#: at one row (ratio ~1.4 at live costs) re-tried plain every ~130 steps,
+#: which in simulation left the controller ~0.2% slower than drafting
+#: every step
+PROBE_SHARE = 0.001
 #: a regime's (or a verify width's) cost is read off its last COST_WINDOW
-#: timed steps: enough that a 0.82-acceptance head's mix of 2-token and
-#: 1-token steps averages out, few enough that a fall in acceptance shows
-#: within about half a window
-COST_WINDOW = 16
+#: timed steps: enough that a chained head's mix of 1- to 3-token steps
+#: averages out (at 16, an unlucky window read drafting dearer
+#: than plain at 0.82 acceptance), few enough that a fall in acceptance
+#: shows within a window or two
+COST_WINDOW = 32
 #: a timed step longer than STALL_FACTOR x its window's median is a stall
 #: (a lazy admission merge, a compile, mx.clear_cache) and is left out of
 #: the mean. A drafting step's honest spread is well inside it: live, 22 ms
@@ -627,6 +635,8 @@ class MTPBatch:
         self._since_recheck = 0
         # rows -> (backoff multiplier, winner when the last recheck began)
         self._backoff: dict = {}
+        #: rows -> the regime drafting_pays last chose as the cheaper
+        self._winner: dict[int, bool] = {}
         self._explore: tuple | None = None   # (rows, drafting, steps left)
         #: engine/split/pipeline.Coord on a pipeline split: rank 0's regime,
         #: drafts and verdicts reach every rank through it (B1, B2)
@@ -699,11 +709,32 @@ class MTPBatch:
             # a recheck just finished: same winner -> wait twice as long
             mult = 1 if best != last else min(mult * 2, RECHECK_BACKOFF_MAX)
             self._backoff[rows] = (mult, None)
+        elif self._winner.get(rows, best) != best:
+            # The winner flipped between rechecks: the old winner's window
+            # read dearer than the loser's stale estimate. One unlucky
+            # window does that (chained drafting's steps commit 1 to 3
+            # tokens), and the backoff earned confirming the old winner
+            # then pinned the new one for up to RECHECK_BACKOFF_MAX x
+            # RECHECK_EVERY steps -- live, chained drafting at one row
+            # took plain steps on 35% of them. So a flip is a recheck: the
+            # old winner runs a whole fresh window first, and the backoff
+            # restarts from whichever wins it.
+            self._winner[rows] = best
+            self._since_recheck = 0
+            self._backoff[rows] = (1, best)
+            self._explore = (rows, not best, COST_WINDOW)
+            return not best
+        self._winner[rows] = best
         # Re-trying the loser costs EXPLORE_STEPS of it; stretch the wait by
         # how much it loses so that probe stays a small share of the time
         # (a draft 13x dearer than plain is not re-tried every 96 steps).
+        # The winner itself is timed every step, so a change that makes it
+        # dearer shows without a probe; the probe only catches the loser
+        # getting cheaper.
         ratio = max(d, p) / max(min(d, p), 1e-9)
-        if self._since_recheck >= RECHECK_EVERY * mult * max(1.0, ratio):
+        wait = max(RECHECK_EVERY * mult * ratio,
+                   EXPLORE_STEPS * (ratio - 1) / PROBE_SHARE)
+        if self._since_recheck >= wait:
             self._since_recheck = 0
             self._backoff[rows] = (mult, best)
             self._explore = (rows, not best, EXPLORE_STEPS)

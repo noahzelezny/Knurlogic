@@ -7,8 +7,9 @@
 * The draft-or-plain controller and the verify-width picker choose the
   faster option at one row: a step is timed start to start (the serving
   loop's per-step work included), costs per token are a window's seconds
-  over its tokens with stalls left out, and the step after an admission or
-  a row's last step is not timed.
+  over its tokens with stalls left out, the step after an admission or
+  a row's last step is not timed, and a flip between rechecks is checked
+  before it stands.
 * `KNURLOGIC_MTP_HEAD_TEMP` (developer, 0 to 2, 0 excluded; unset is 1)
   divides the MTP head's draft logits before a sampled, unseeded row draws
   its draft; the rejection is against that same draft distribution, so

@@ -255,6 +255,12 @@ drafting at the widest width: an EMA of per-step ratios took each
 request's slow first step as drafting's cost and kept that stale estimate
 while plain steps ran, and timing inside the step alone read width 1 a
 little cheaper than width 2, which committed more per step.
+A winner that flips between rechecks (one unlucky window of a chained
+head's 1- to 3-token steps) is itself a recheck: the old winner runs a
+fresh window before the flip stands, and the backoff restarts -- kept, the
+backoff earned while drafting won pinned plain steps for thousands of
+steps (live: 35% plain at one row). The loser is re-tried no more often
+than keeps its probes under `PROBE_SHARE` of the time.
 
 A row that cannot draft (a request carrying images, whose head seeding the
 vision embedding would corrupt) rides along: it counts as a rejection every

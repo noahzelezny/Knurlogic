@@ -51,7 +51,7 @@ def test_a_much_dearer_draft_is_rarely_retried():
 
 def test_a_winner_flip_resets_the_backoff():
     b = _batch()
-    _run(b, 3000, 0.10, 0.05)                   # plain wins, backoff grows
+    _run(b, 20000, 0.10, 0.05)                  # plain wins, backoff grows
     assert b._backoff[1][0] > 1
     _run(b, 20000, 0.02, 0.05)                  # drafting gets cheap
     assert b._backoff[1][0] == 1 or b.drafting_pays(1)
@@ -210,7 +210,9 @@ def test_low_acceptance_stops_drafting(accept):
 
 def test_a_fall_in_acceptance_is_noticed_within_a_window():
     """Drafting at 0.82; acceptance falls to 0.05 (21.1 ms/token): the
-    controller is on plain steps within 2 * COST_WINDOW steps."""
+    controller is on plain steps within 3 * COST_WINDOW steps (the window
+    turns, then the flip re-runs drafting for one fresh window before
+    believing it)."""
     clock = _Clock()
     b = _batch(clock)
     fall = 2000
@@ -220,7 +222,7 @@ def test_a_fall_in_acceptance_is_noticed_within_a_window():
     assert sum(d for d, _ in picks[fall - 200:fall]) >= 190
     after = [d for d, _ in picks[fall:]]
     switched = after.index(False)
-    assert switched <= 2 * bl.COST_WINDOW, switched
+    assert switched <= 3 * bl.COST_WINDOW, switched
 
 
 def test_the_controller_keeps_no_admission_in_its_costs():
@@ -265,3 +267,44 @@ def test_the_widest_width_is_kept_when_it_is_cheapest(monkeypatch):
     assert len(late) >= 0.95 * len(picks[300:])
     assert late.count(2) >= len(late) * (1 - 2 / BL.RECHECK_STEP), \
         late.count(2) / len(late)
+
+
+# Live, chained 2-token drafting at one row (Qwen 35B q8, M4 Max): a
+# width-2 step ~34.7 ms for 2.45 tokens, a width-1 step ~28 ms for 1.82,
+# against plain 18.4 ms a token. Per accepted count m = 0..k:
+LIVE_CHAIN = {1: [0.0253, 0.0286], 2: [0.0312, 0.0332, 0.0360]}
+
+
+def _served(seed, forced):
+    """Seconds the fake clock ran for 12 requests of 1500 tokens, with the
+    controller choosing (dynamic) or drafting every step (forced), and the
+    share of steps that drafted."""
+    clock = _Clock()
+    b = _block_batch(clock)
+    if forced:
+        b.draft_max_rows = bl.ALWAYS_DRAFT
+    picks = _serve(b, clock, random.Random(seed), 0.82, requests=12,
+                   tokens=1500, width_cost=LIVE_CHAIN)
+    return clock.t, sum(d for d, _ in picks) / len(picks)
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_chained_drafting_at_one_row_is_never_slower_than_forced(
+        monkeypatch, seed):
+    """At live costs the controller drafts >= 95% of steps and serves at
+    forced drafting's cost or below (within TOL: its few plain probes and
+    the runs' different draws). Before, one unlucky window of
+    1-token steps flipped it to plain, and the backoff earned while
+    drafting won kept plain for thousands of steps: 68% drafting on one
+    such stream, 65% live."""
+    monkeypatch.delenv("KNURLOGIC_MTP_VERIFY", raising=False)
+    dyn, share = _served(seed, forced=False)
+    forced, _ = _served(seed, forced=True)
+    assert share >= 0.95, share
+    assert dyn <= forced * (1 + TOL), (dyn, forced)
+
+
+#: what the controller may pay over forced drafting: its plain probes (the
+#: first EXPLORE_STEPS, then PROBE_SHARE) and the two runs drawing
+#: different acceptances; measured 0.03 to 0.19% over 12 seeds
+TOL = 0.0025
