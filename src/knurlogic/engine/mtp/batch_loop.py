@@ -23,8 +23,10 @@ verdicts. Design: docs/design/drafting.md (batched loop).
 from __future__ import annotations
 
 import logging
+import statistics
+from collections import deque
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import mlx.core as mx
@@ -41,8 +43,8 @@ from .head_base import ChainHead, window_block
 from .sampling import Distribution, Keys, rejection_correct
 from .seed import seed_head
 
-__all__ = ["RowParams", "Row", "Emitted", "RowStep", "MTPBatch", "admit",
-           "default_draft_max_rows"]
+__all__ = ["RowParams", "Row", "Emitted", "RowStep", "MTPBatch", "StepCosts",
+           "admit", "default_draft_max_rows"]
 
 import time
 
@@ -88,6 +90,62 @@ RECHECK_EVERY = 96
 #: a recheck that confirms the winner doubles the wait before the next one
 #: (per width), up to this many base intervals; a flip resets it
 RECHECK_BACKOFF_MAX = 64
+#: a regime's (or a verify width's) cost is read off its last COST_WINDOW
+#: timed steps: enough that a 0.82-acceptance head's mix of 2-token and
+#: 1-token steps averages out, few enough that a fall in acceptance shows
+#: within about half a window
+COST_WINDOW = 16
+#: a timed step longer than STALL_FACTOR x its window's median is a stall
+#: (a lazy admission merge, a compile, mx.clear_cache) and is left out of
+#: the mean. A drafting step's honest spread is well inside it: live, 22 ms
+#: for a reject against 25.8 ms for an accept (Qwen 35B q8, M4 Max)
+STALL_FACTOR = 1.5
+
+
+@dataclass
+class StepCosts:
+    """What a kind of step costs: its last COST_WINDOW timed steps as
+    (seconds, tokens committed), stalls left out. Per token it is the
+    window's seconds over its tokens -- the ratio of the sums, which is
+    what throughput is; a mean of per-step ratios reads a 1-token reject at
+    twice an accept's share and overstated drafting."""
+
+    samples: deque[tuple[float, int]] = field(
+        default_factory=lambda: deque(maxlen=COST_WINDOW))
+    #: every step ever timed here (the windows keep only the last few)
+    steps: int = 0
+
+    def add(self, seconds: float, tokens: int) -> None:
+        self.samples.append((seconds, tokens))
+        self.steps += 1
+
+    def _kept(self) -> list[tuple[float, int]]:
+        cap = STALL_FACTOR * statistics.median(s for s, _ in self.samples)
+        return [x for x in self.samples if x[0] <= cap]
+
+    def per_step(self) -> float:
+        """Mean seconds per step, stalls left out."""
+        kept = self._kept()
+        return sum(s for s, _ in kept) / len(kept)
+
+    def per_token(self) -> float:
+        """Seconds per committed token, stalls left out."""
+        kept = self._kept()
+        return sum(s for s, _ in kept) / max(sum(t for _, t in kept), 1)
+
+
+@dataclass
+class OpenStep:
+    """A step whose cost is still running: it is timed to the next step's
+    start, so the serving loop's work between steps (responses, streaming,
+    the next decision) is charged to it -- work that comes once per step
+    and so favours the regime and width that commit more per step."""
+
+    rows: int
+    drafting: bool
+    width: int
+    tokens: int
+    start: float
 
 
 @dataclass
@@ -557,8 +615,14 @@ class MTPBatch:
         self.head_temp = head_temp()
         self._clock = clock
         self.acc_est = 0.8                   # EMA of the head's hit rate (logging)
-        # (rows, drafting) -> (EMA seconds per token, steps measured)
-        self._cost: dict = {}
+        # (rows, drafting) -> StepCosts
+        self._cost: dict[tuple[int, bool], StepCosts] = {}
+        #: the last step, timed to the next one's start (_step_start);
+        #: None after a membership change, whose gap holds an admission
+        self._open: OpenStep | None = None
+        #: the first step after an admission is not timed: it evaluates
+        #: the merged caches extend() leaves lazy
+        self._admitted = False
         self._regime: bool | None = None  # last step drafted? (for the log)
         self._since_recheck = 0
         # rows -> (backoff multiplier, winner when the last recheck began)
@@ -620,15 +684,16 @@ class MTPBatch:
         if ex is not None and ex[0] == rows and ex[2] > 0:
             return ex[1]
         self._explore = None
-        d = self._cost.get((rows, True))
-        p = self._cost.get((rows, False))
-        if d is None or d[1] < EXPLORE_STEPS:
+        dc = self._cost.get((rows, True))
+        pc = self._cost.get((rows, False))
+        if dc is None or dc.steps < EXPLORE_STEPS:
             self._explore = (rows, True, EXPLORE_STEPS)
             return True
-        if p is None or p[1] < EXPLORE_STEPS:
+        if pc is None or pc.steps < EXPLORE_STEPS:
             self._explore = (rows, False, EXPLORE_STEPS)
             return False
-        best = d[0] <= p[0]
+        d, p = dc.per_token(), pc.per_token()
+        best = d <= p
         mult, last = self._backoff.get(rows, (1, None))
         if last is not None:
             # a recheck just finished: same winner -> wait twice as long
@@ -637,7 +702,7 @@ class MTPBatch:
         # Re-trying the loser costs EXPLORE_STEPS of it; stretch the wait by
         # how much it loses so that probe stays a small share of the time
         # (a draft 13x dearer than plain is not re-tried every 96 steps).
-        ratio = max(d[0], p[0]) / max(min(d[0], p[0]), 1e-9)
+        ratio = max(d, p) / max(min(d, p), 1e-9)
         if self._since_recheck >= RECHECK_EVERY * mult * max(1.0, ratio):
             self._since_recheck = 0
             self._backoff[rows] = (mult, best)
@@ -648,17 +713,46 @@ class MTPBatch:
     def cost_per_token(self, rows: int) -> float | None:
         """The measured seconds per committed token at this width, in the
         cheaper regime; None until a regime has been timed there."""
-        got = [c[0] for c in (self._cost.get((rows, True)),
-                              self._cost.get((rows, False))) if c]
+        got = [c.per_token() for c in (self._cost.get((rows, True)),
+                                       self._cost.get((rows, False))) if c]
         return min(got) if got else None
+
+    def _step_start(self) -> float:
+        """Now, by the batch's clock; the step before is timed up to here
+        and recorded (_record_step)."""
+        now = self._clock()
+        prev, self._open = self._open, None
+        if prev is not None:
+            self._record_step(prev, now - prev.start)
+        return now
+
+    def _step_end(self, rows: int, drafting: bool, width: int, tokens: int,
+                  start: float) -> None:
+        """A step that began at `start` committed `tokens`: it is timed at
+        the next step's start, unless the rows changed around it."""
+        if self._admitted or len(self.uids) != rows:
+            # an admission's first step, or one a row left in (its last
+            # step may commit short of the verify, and the batch it ran
+            # at is gone)
+            self._admitted = False
+            return
+        self._open = OpenStep(rows, drafting, width, tokens, start)
+
+    def _membership_changed(self, admitted: bool = False) -> None:
+        """Rows came or went: the open step's gap holds that work, not a
+        step's (an admission's prefill), so it is dropped; after an
+        admission the next step is not timed either."""
+        self._open = None
+        self._admitted = self._admitted or admitted
+
+    def _record_step(self, s: OpenStep, seconds: float) -> None:
+        self._record_cost(s.rows, s.drafting, seconds, s.tokens)
 
     def _record_cost(self, rows: int, drafting: bool, seconds: float,
                      tokens: int) -> None:
         if tokens <= 0:
             return
-        per_tok = seconds / tokens
-        ema, n = self._cost.get((rows, drafting), (per_tok, 0))
-        self._cost[(rows, drafting)] = (0.8 * ema + 0.2 * per_tok, n + 1)
+        self._cost.setdefault((rows, drafting), StepCosts()).add(seconds, tokens)
         self._since_recheck += 1
         ex = self._explore
         if ex is not None and ex[0] == rows and ex[1] == drafting:
@@ -672,7 +766,8 @@ class MTPBatch:
             p = self._cost.get((rows, False))
 
             def fmt(c):
-                return f"{c[0] * 1000:.1f}ms/tok" if c else "unmeasured"
+                return (f"{c.per_token() * 1000:.1f}ms/tok" if c
+                        else "unmeasured")
 
             logger.info(
                 f"MTP batch {'drafting' if drafting else 'plain steps'} at {rows} rows "
@@ -728,12 +823,14 @@ class MTPBatch:
             self.rope_delta.append(r.rope_delta)
             self.mrope.append(r.mrope)
         # A row's arrays are consumed by the first step; nothing to eval here
-        # that the step will not force anyway.
+        # that the step will not force anyway -- so that step is not timed.
+        self._membership_changed(admitted=True)
 
     def filter(self, keep: list[int]) -> None:
         """Keep only these row indices, in this order."""
         if keep == list(range(len(self.uids))):
             return
+        self._membership_changed()
         self.uids = [self.uids[i] for i in keep]
         self.params = [self.params[i] for i in keep]
         self.emitted = [self.emitted[i] for i in keep]
@@ -821,10 +918,10 @@ class MTPBatch:
             return []
         assert self.t1 is not None and self.row_t1 is not None
         drafting = self.drafting_pays(B)
-        # timed from here: on a split, rank 0's drafts and the B1 broadcast
-        # are this step's cost too (timed after them, drafting read cheaper
-        # than it was)
-        t0 = self._clock()
+        # timed from here to the next step's start: on a split, rank 0's
+        # drafts and the B1 broadcast are this step's cost too (timed after
+        # them, drafting read cheaper than it was)
+        t0 = self._step_start()
         pre = None
         if self.coord is not None and (self.head is not None
                                        or self.coord.head):
@@ -841,8 +938,7 @@ class MTPBatch:
                    else self._draft_step(B, pre))
         finally:
             forget(self.cache)       # a step that raised mid-verify
-        self._record_cost(B, drafting, self._clock() - t0,
-                          sum(len(rs.tokens) for rs in out))
+        self._step_end(B, drafting, 1, sum(len(rs.tokens) for rs in out), t0)
         return out
 
     def _live(self, B: int) -> list[bool]:

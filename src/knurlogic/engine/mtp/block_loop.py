@@ -53,7 +53,6 @@ pipeline.carry. Design: docs/design/deepseek-vision.md (DSpark).
 from __future__ import annotations
 
 import logging
-import statistics
 from collections import deque
 from typing import Any
 
@@ -66,7 +65,9 @@ from .batch_loop import (
     EXPLORE_STEPS,
     Emitted,
     MTPBatch,
+    OpenStep,
     RowStep,
+    StepCosts,
     apply,
     finite_rows,
     mark,
@@ -88,13 +89,14 @@ PROFILE_EVERY = 32
 CAL_MIN = 32
 CAL_TOL = 0.1
 CAL_WINDOW = 256
-#: a width's cost is the median of its last COST_SAMPLES timed steps: one
-#: slow step (a compile, a stall) moves a median one rank, where it held
-#: an EMA up for many steps -- live, width 2 read 113 ms against a clean
-#: 77 for as long as it went unmeasured. A width with fewer than COST_MIN
+#: a width's cost is the mean of its last timed steps with stalls left
+#: out (batch_loop.StepCosts): an EMA held one slow step up for many steps
+#: -- live, width 2 read 113 ms against a clean 77 for as long as it went
+#: unmeasured -- and a median read a width whose steps cost differently by
+#: outcome (a full accept against a rollback) at its commonest outcome's
+#: cost, not its mean. A width with fewer than COST_MIN
 #: takes the line cost(k) = a + b k fitted through the widths that have
 #: them (b >= 0: a wider verify is never cheaper)
-COST_SAMPLES = 9
 COST_MIN = 3
 #: every RECHECK_STEP steps one step verifies a losing width -- the one
 #: timed longest ago -- so each estimate stays fresh for about one step
@@ -159,10 +161,8 @@ class BlockBatch(MTPBatch):
         #: rank 0's (follower.HeadAgreement)
         self.block_size = int(block_size
                               or getattr(self.head, "block_size", 0))
-        #: (rows, k) -> (seconds per drafting step verifying k: the median
-        #: of _vsamp, steps timed)
-        self._vcost: dict = {}
-        self._vsamp: dict = {}                # (rows, k) -> recent seconds
+        #: (rows, k) -> StepCosts of the drafting steps verifying k
+        self._vcost: dict[tuple[int, int], StepCosts] = {}
         self._vseen: dict = {}                # (rows, k) -> _vn at its last
         self._vn = 0
         #: rows -> [chance the batch accepts >= j drafts, j = 1..K: the hit
@@ -198,9 +198,9 @@ class BlockBatch(MTPBatch):
                      for p, d in zip(self.params, self.drafts))
         drafting = self.drafting_pays(B) and any(live) \
             and (all(live) or pinned)
-        # timed from here: on a split, rank 0's block and the B1 broadcast
-        # are this step's cost too (MTPBatch.step)
-        t0 = self._clock()
+        # timed from here to the next step's start: on a split, rank 0's
+        # block and the B1 broadcast are this step's cost too (MTPBatch.step)
+        t0 = self._step_start()
         self._prof_start()
         pre = None
         c = self.coord
@@ -232,13 +232,16 @@ class BlockBatch(MTPBatch):
         finally:
             forget(self.cache)       # a step that raised mid-verify
         n = sum(len(rs.tokens) for rs in out)
-        sec = self._clock() - t0
-        self._record_cost(B, drafting, sec, n)
-        if drafting:
-            assert pre is not None      # a drafting step has its block
-            self._record_width(B, int(pre[0].shape[1]), sec)
+        # the width a drafting step verified (its block)
+        k = int(pre[0].shape[1]) if drafting and pre is not None else 0
+        self._step_end(B, drafting, k, n, t0)
         self._prof_end(drafting, n)
         return out
+
+    def _record_step(self, s: OpenStep, seconds: float) -> None:
+        super()._record_step(s, seconds)
+        if s.drafting and s.width:
+            self._record_width(s.rows, s.width, seconds)
 
     # ------------------------------------------------------------ width
     def _predicted(self, conf, live) -> mx.array | None:
@@ -289,8 +292,9 @@ class BlockBatch(MTPBatch):
         self._wexplore = None
         for k in sorted({K, 1}, reverse=True):
             got = self._vcost.get((B, k))
-            if got is None or got[1] < EXPLORE_STEPS:
-                self._wexplore = (B, k, EXPLORE_STEPS - (got[1] if got else 0))
+            if got is None or got.steps < EXPLORE_STEPS:
+                self._wexplore = (B, k,
+                                  EXPLORE_STEPS - (got.steps if got else 0))
                 return k
         use = pred if pred is not None and self.calibrated() else None
         if use is not None and not isinstance(use, list):
@@ -315,17 +319,17 @@ class BlockBatch(MTPBatch):
         COST_MIN times, else the line through the widths that are (None
         with neither)."""
         got = self._vcost.get((B, k))
-        if got is not None and got[1] >= COST_MIN:
-            return got[0]
-        pts = [(w, v[0]) for (b, w), v in self._vcost.items()
-               if b == B and v[1] >= COST_MIN]
+        if got is not None and got.steps >= COST_MIN:
+            return got.per_step()
+        pts = [(w, v.per_step()) for (b, w), v in self._vcost.items()
+               if b == B and v.steps >= COST_MIN]
         if len(pts) >= 2:
             mk = sum(w for w, _ in pts) / len(pts)
             mc = sum(c for _, c in pts) / len(pts)
             var = sum((w - mk) ** 2 for w, _ in pts)
             slope = max(sum((w - mk) * (c - mc) for w, c in pts) / var, 0.0)
             return mc + slope * (k - mk)
-        return got[0] if got is not None else None
+        return got.per_step() if got is not None else None
 
     def _rate(self, B: int, k: int, pred=None) -> float:
         """Expected committed tokens per second verifying k drafts."""
@@ -341,10 +345,8 @@ class BlockBatch(MTPBatch):
             # "dearer" than K for its whole exploration)
             self._vwarm.add((B, k))
             return
-        s = self._vsamp.setdefault((B, k), deque(maxlen=COST_SAMPLES))
-        s.append(seconds)
-        n = self._vcost.get((B, k), (0.0, 0))[1]
-        self._vcost[(B, k)] = (statistics.median(s), n + 1)
+        # its tokens are the picker's to predict (_rate): seconds only
+        self._vcost.setdefault((B, k), StepCosts()).add(seconds, 1)
         self._vn += 1
         self._vseen[(B, k)] = self._vn
         ex = self._wexplore
@@ -415,7 +417,7 @@ class BlockBatch(MTPBatch):
                         f"{total / tk * 1000:.1f} ms/tok; per step ms: {parts}")
             if drafting:
                 B = len(self.uids) or 1
-                cost = {k: round(v[0] * 1000, 1)
+                cost = {k: round(v.per_step() * 1000, 1)
                         for (b, k), v in sorted(self._vcost.items()) if b == B}
                 va = [None if a is None else round(a, 2)
                       for a in (self._vacc.get(B) or [])]

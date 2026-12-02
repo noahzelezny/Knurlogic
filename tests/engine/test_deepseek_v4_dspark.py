@@ -468,12 +468,21 @@ def test_every_verify_width_is_the_plain_steps_token_for_token(k,
     assert draft == plain
 
 
+def _steady(seconds):
+    """A width's StepCosts after a full window of `seconds` steps."""
+    from knurlogic.engine.mtp.batch_loop import COST_WINDOW, StepCosts
+    c = StepCosts()
+    for _ in range(COST_WINDOW):
+        c.add(seconds, 1)
+    return c
+
+
 def _width_batch(K=5):
     from knurlogic.engine.mtp.block_loop import BlockBatch
     b = BlockBatch(None, None, lambda: None, copy_caches=True, block_size=K)
     # every width timed: a step costs 100 ms + 10 ms per verified draft
     for k in range(1, K + 1):
-        b._vcost[(1, k)] = (0.100 + 0.010 * k, 99)
+        b._vcost[(1, k)] = _steady(0.100 + 0.010 * k)
     return b
 
 

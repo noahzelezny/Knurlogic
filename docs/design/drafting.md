@@ -241,6 +241,21 @@ Either way it is a decaying win against B tokens per forward without
 drafting, not a free one: measure it before assuming it beats plain batching
 at a given B.
 
+So the loop measures it (`MTPBatch.drafting_pays`; the verify width of a
+block or chained head, `BlockBatch._width`, the same way). A step is timed
+from its start to the next step's start, so the serving loop's work between
+steps -- paid once per step, whatever the step commits -- is charged to it.
+A regime's cost per token is the seconds over the tokens of its last
+`COST_WINDOW` such steps (`StepCosts`), steps slower than `STALL_FACTOR` x
+the window's median left out as stalls. Not timed at all: the step after an
+admission (it evaluates the merged caches `extend` leaves lazy) and a step
+a row left in (it may commit short). Live on Qwen 35B q8 at one row these
+were the difference between choosing plain steps or width 1 and choosing
+drafting at the widest width: an EMA of per-step ratios took each
+request's slow first step as drafting's cost and kept that stale estimate
+while plain steps ran, and timing inside the step alone read width 1 a
+little cheaper than width 2, which committed more per step.
+
 A row that cannot draft (a request carrying images, whose head seeding the
 vision embedding would corrupt) rides along: it counts as a rejection every
 step (a rollback, or a replay) and gets the trunk's own tokens, never a
