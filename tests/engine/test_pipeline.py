@@ -505,7 +505,8 @@ def test_dspark_on_a_split_through_the_serving_path(tmp_path, monkeypatch,
 def test_rows_ending_inside_a_drafting_step_keep_the_ranks_in_step(
         tmp_path, split, loop):
     """The tiny DeepSeek-V4 split two ways, rank 0 drafting with its
-    1-token MTP head or DSpark's block head, the regime timing-chosen and
+    1-token MTP head or DSpark's block head, the regime timing-chosen
+    (every fifth step forced plain, so both run) and
     every row seeded by the ring (assign_seed): rows ending on max_tokens
     and on the end token, eight in a batch and each alone, through rank
     0's TensorExecutor and the follower's follower.follow. Some end before a

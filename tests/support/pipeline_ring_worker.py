@@ -976,6 +976,15 @@ def ends(link, out_path, split_kind="tensor", loop="mtp"):
             inside[0] += 1
         return j
     b._note_regime, b._ends = note, ends_
+    # the controller drafts on nearly every step once drafting measures
+    # cheaper, so a short run might take no plain step: every fifth
+    # decision is plain, the rest the controller's, so both regimes run
+    real_pays, calls = b.drafting_pays, [0]
+
+    def pays(rows):
+        calls[0] += 1
+        return False if calls[0] % 5 == 0 else real_pays(rows)
+    b.drafting_pays = pays
     ring = split_ring.Ring(link, split=split_kind)
     ex = split_ring.TensorExecutor(gen, ring, over=lambda: 0)
     split = phases(ex)
