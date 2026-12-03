@@ -98,9 +98,9 @@ def test_models_document_false_for_a_non_vision_family(monkeypatch, tmp_path):
 def test_models_document_says_why_a_conversion_has_no_vision(monkeypatch,
                                                               tmp_path):
     """A vision family's conversion without its vision weights: `vision`
-    false and `vision_why` the reason, which the picker grays its vision
-    switch with; a model that is not a vision model has no reason (its
-    switch stays hidden)."""
+    false and `vision_why` the reason; a model that is not a vision model
+    has no reason. Either way the picker shows no vision switch: there is
+    nothing to switch."""
     import json
 
     from knurlogic.machine.discover import Found
@@ -124,9 +124,9 @@ def test_models_document_says_why_a_conversion_has_no_vision(monkeypatch,
     assert doc["text"]["vision"] is False
     assert doc["text"]["vision_why"] == "this conversion has no vision weights"
     assert doc["flash"]["vision"] is False and doc["flash"]["vision_why"] == ""
-    # the picker shows that row's switch disabled, off, with the reason
+    # the picker hides the vision row unless the model has vision weights
     js = (documents.ASSETS / "views" / "picker.js").read_text()
-    assert "m.vision_why" in js and "b.disabled=off" in js
+    assert "$('visrow').hidden=!hasVis(m);" in js and "b.disabled=off" not in js
 
 
 def _reset_loaded_cache():

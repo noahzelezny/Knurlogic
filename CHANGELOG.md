@@ -93,6 +93,8 @@
 
 ### Page
 
+* Load Model shows no Vision switch for a conversion without vision
+  weights (it was shown greyed out, with the reason as its label).
 * Clicking "Update available" now says "Command copied", so it is clear
   that the upgrade command went to the clipboard.
 * A machine that stopped answering -- silent for longer than its peers wait
