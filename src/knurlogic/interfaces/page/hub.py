@@ -56,7 +56,7 @@ def search(q: str) -> dict:
     support is decided per result without a request per repo; a wider page
     is read and filtered so the list still comes back full."""
     from knurlogic.engine import arch
-    from knurlogic.machine.discover import NON_CHAT_MODEL_TYPES
+    from knurlogic.machine.discover import NON_CHAT_MODEL_TYPES, kind_of
     # the Hub matches one substring; further words narrow what it sent back
     words = [w for w in (q or "").lower().split() if w != "mlx"]
     try:
@@ -70,7 +70,8 @@ def search(q: str) -> dict:
             mtype = (m.config or {}).get("model_type") or ""
             if (m.safetensors is None or not mtype
                     or mtype in NON_CHAT_MODEL_TYPES
-                    or not arch.supported(mtype)
+                    or (kind_of(mtype) == "chat"
+                        and not arch.supported(mtype))
                     or not all(w in m.id.lower() for w in words[1:])):
                 continue
             out.append({"id": m.id, "downloads": m.downloads or 0,
@@ -91,7 +92,7 @@ def repo(repo_id: str) -> dict:
     """One repo's size, architecture, whether it can run here, and whether
     this machine's login can read it."""
     from knurlogic.engine import arch
-    from knurlogic.machine.discover import NON_CHAT_MODEL_TYPES
+    from knurlogic.machine.discover import NON_CHAT_MODEL_TYPES, kind_of
     try:
         info = _api().model_info(repo_id, files_metadata=True)
     except (OSError, ValueError, ImportError) as e:
@@ -114,7 +115,7 @@ def repo(repo_id: str) -> dict:
         doc["supported"], doc["why"] = False, "no model_type in its config.json"
     elif mtype in NON_CHAT_MODEL_TYPES:
         doc["supported"], doc["why"] = False, f"{mtype} is not a chat model"
-    elif not arch.supported(mtype):
+    elif kind_of(mtype) == "chat" and not arch.supported(mtype):
         doc["supported"] = False
         doc["why"] = f"{mtype} is not an architecture Knurlogic runs"
     else:

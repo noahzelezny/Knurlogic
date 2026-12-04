@@ -61,6 +61,8 @@ where = ["src"]
 knurlogic = ["interfaces/page/assets/**/*", "interfaces/menubar_assets/*.png", "interfaces/menubar_assets/*.svg",
              "engine/families/*/architecture/*.md",
              "engine/families/*/architecture/*.json",
+             "engine/audio/*/architecture/*.md",
+             "engine/audio/whisper/architecture/assets/*",
              "engine/families/*/vision/PROVENANCE.md",
              "engine/runtime/PROVENANCE.md",
              "engine/families/*/templates/*.jinja",
@@ -82,9 +84,11 @@ mlx_lm_cache_sha256 = "c96cb169fd5e0ec4584a162dd61dc62ab08ccdca03a9850f8a491ce68
 [tool.ruff]
 target-version = "py310"
 line-length = 88
-# Vendored from mlx-lm / mlx-vlm (see NOTICE): kept as upstream wrote it.
+# Vendored from mlx-lm / mlx-vlm / mlx-whisper / mlx-audio (see NOTICE):
+# kept as upstream wrote it.
 extend-exclude = [
     "src/knurlogic/engine/families/*/architecture",
+    "src/knurlogic/engine/audio/*/architecture",
     "src/knurlogic/engine/families/qwen/vision",
     "src/knurlogic/engine/families/gemma4/vision",
     "src/knurlogic/engine/model/load_model.py",
@@ -224,9 +228,11 @@ ignore_missing_imports = true
 implicit_optional = true
 # mlx ships .pyi stubs; the per-module follow_imports below must reach them.
 follow_imports_for_stubs = true
-# Vendored from mlx-lm / mlx-vlm (see NOTICE): kept as upstream wrote it.
+# Vendored from mlx-lm / mlx-vlm / mlx-whisper / mlx-audio (see NOTICE):
+# kept as upstream wrote it.
 exclude = [
     "src/knurlogic/engine/families/[^/]+/architecture",
+    "src/knurlogic/engine/audio/[^/]+/architecture",
     "src/knurlogic/engine/families/qwen/vision",
     "src/knurlogic/engine/families/gemma4/vision",
     "src/knurlogic/engine/model/load_model.py",
@@ -237,6 +243,8 @@ exclude = [
 module = [
     "knurlogic.engine.families.*.architecture",
     "knurlogic.engine.families.*.architecture.*",
+    "knurlogic.engine.audio.*.architecture",
+    "knurlogic.engine.audio.*.architecture.*",
     "knurlogic.engine.families.qwen.vision",
     "knurlogic.engine.families.qwen.vision.*",
     "knurlogic.engine.families.gemma4.vision",

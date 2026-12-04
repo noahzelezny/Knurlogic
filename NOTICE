@@ -19,6 +19,18 @@ mlx-lm (https://github.com/ml-explore/mlx-lm)
   src/knurlogic/engine/families/gemma4/architecture/ (gemma4.py,
   gemma4_text.py); load_model in src/knurlogic/engine/model/load_model.py.
 
+mlx-whisper (https://github.com/ml-explore/mlx-examples, whisper/)
+  MIT License, Copyright (c) 2023-2024 Apple Inc.
+  Whisper in src/knurlogic/engine/audio/whisper/architecture/ (whisper.py,
+  decoding.py, transcribe.py, audio.py, tokenizer.py, load_models.py and
+  assets/).
+
+mlx-audio (https://github.com/Blaizzy/mlx-audio)
+  MIT License, Copyright (c) 2025 Prince Canuma and contributors
+  The Qwen3 forced aligner in
+  src/knurlogic/engine/audio/qwen3_aligner/architecture/
+  (qwen3_forced_aligner.py, qwen3_asr.py, config.py).
+
 mlx-lm fork (the knurlogic author's own)
   MIT License, Copyright (c) 2023-2025 Apple Inc.; changes by Noah Zelezny
   src/knurlogic/engine/families/deepseek/architecture/deepseek_v4.py

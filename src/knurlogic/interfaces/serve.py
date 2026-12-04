@@ -110,6 +110,8 @@ def run(path: str, host: str, port: int, working_set_gib: float,
     a = Artifact.load(path)
     if a.embeds:
         return serve_embeddings(a, host, port, serving, ring)
+    if a.kind == "speech":
+        return serve_speech(a, host, port, serving, ring)
     try:
         register_artifact(a)
         launch = resolve_launch(a, working_set_gib, profile, tune, overrides,
@@ -119,6 +121,20 @@ def run(path: str, host: str, port: int, working_set_gib: float,
         print(e, file=sys.stderr)
         return REFUSED_EXIT
     return serve_launch(launch, host, port, serving)
+
+
+def serve_speech(a: Artifact, host: str, port: int,
+                 serving: dict | None, ring: dict | None) -> int:
+    """A speech model: its own server (interfaces/http/audio), none of a
+    chat model's launch settings. Refused split."""
+    from knurlogic.interfaces.http import audio
+    if ring and int(ring.get("world") or 1) > 1:
+        print(f"{REFUSING}a speech model runs on one machine, not split",
+              file=sys.stderr)
+        return REFUSED_EXIT
+    print(f"artifact  {a.path.name}  (speech model, {a.model_type}, "
+          f"{a.bytes_on_disk / MIB:.0f} MiB)")
+    return audio.serve(a, host, port, settings=serving)
 
 
 def serve_embeddings(a: Artifact, host: str, port: int,

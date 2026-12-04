@@ -40,7 +40,7 @@ class FakeEmbedder:
 @pytest.fixture
 def server():
     emb = FakeEmbedder()
-    app = H.EmbeddingApp(emb, lambda: {"id": "Qwen3-Embedding-test",
+    app = H.EmbeddingApp(emb, served=lambda: {"id": "Qwen3-Embedding-test",
                                        "capabilities": ["embeddings"],
                                        "size_bytes": 7})
     srv = H.make_server(app, "127.0.0.1", 0)

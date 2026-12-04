@@ -37,6 +37,9 @@ logger = logging.getLogger(__name__)
 
 CHAT_PATHS = ("/v1/chat/completions", "/chat/completions")
 
+#: A speech model's routes (http/audio.py): a chat server answers them 400.
+AUDIO_PATHS = ("/v1/audio/transcriptions", "/audio/transcriptions")
+
 #: the inference routes: each opens a ledger Request (telemetry.py) named
 #: by its api; the second value says whether its stream carries
 #: knurlogic.progress events without the client asking. The Anthropic SDK
@@ -555,6 +558,11 @@ class Handler(PromptCacheHandlers, T.TelemetryHandlers,
             return self._raw(self.app.ollama_generate, raw)
         if path == "/api/show":
             return self._ollama_show()
+        if path in AUDIO_PATHS:
+            return self._error(O.ApiError(
+                400, f"{path}: this server holds a chat model; "
+                     "transcription needs a speech model (a Whisper "
+                     "artifact served with `knurlogic serve`)"))
         if path == "/v1/messages/count_tokens":
             return self._count_tokens(raw)
         if path == "/v1/prompt-cache/save":

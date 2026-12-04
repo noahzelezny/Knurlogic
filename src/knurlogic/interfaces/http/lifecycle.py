@@ -329,11 +329,9 @@ def serve(artifact, host: str, port: int, *, routes: dict | None = None,
         signal.signal(signal.SIGTERM, on_term)
 
     served = res_api.served(artifact, mh)
-    from .server import DEFAULT_MAX_BODY
+    from .model_server import guard_settings
     app = App(sched, served=served, routes=routes,
-              max_body=settings.get("max_body", DEFAULT_MAX_BODY),
-              allow_origins=tuple(settings.get("allow_origins") or ()),
-              allow_hosts=tuple(settings.get("allow_hosts") or ()),
+              **guard_settings(settings),
               concurrency=lambda: res_api.concurrency(sched),
               residency=lambda: res_api.residency(mh, sched, port),
               ensure=res_api.ensure)

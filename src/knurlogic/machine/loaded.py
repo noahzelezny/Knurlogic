@@ -60,6 +60,9 @@ class Resident:
     #: knurlogic only: in_flight, pending, capacity, oldest_pending_s,
     #: holding from the server's /status.json; None elsewhere
     requests: dict | None = None
+    #: knurlogic only: chat or speech (machine/discover.kind_of), from the
+    #: server's /status.json; "" elsewhere
+    kind: str = ""
     extra: dict = field(default_factory=dict, repr=False)
 
     @property
@@ -236,7 +239,7 @@ def _knurlogic(base: str) -> list:
         ident=a.get("path") or a.get("name") or "",
         instance=_instance_of(base),
         requests=d.get("requests") if isinstance(d.get("requests"), dict)
-        else None)]
+        else None, kind=str(a.get("kind") or "chat"))]
 
 
 def _held(d: dict, m: dict) -> int:

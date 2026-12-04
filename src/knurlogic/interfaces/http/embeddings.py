@@ -23,12 +23,12 @@ import logging
 import struct
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
-from urllib.parse import parse_qs, urlparse
 
+from . import model_server
 from . import openai as O
-from .server import DEFAULT_MAX_BODY, BodyError, Handler
+from .model_server import ModelApp, ModelHandler, residency_row
 
 if TYPE_CHECKING:
     from knurlogic.engine.embeddings import Embedder
@@ -93,25 +93,15 @@ def embeddings_document(vectors: list, tokens: int, model: str,
 
 
 @dataclass
-class EmbeddingApp:
-    """What the handler needs: the embedder, what is served, the page's
-    routes and the guards' settings (http/server.App's names)."""
+class EmbeddingApp(ModelApp):
+    """The embedder beside model_server.ModelApp's routes and guards."""
     embedder: Embedder
-    served: Callable[[], dict]
-    routes: dict = field(default_factory=dict)
-    gate: object = None
-    max_body: int = DEFAULT_MAX_BODY
-    allow_origins: set = field(default_factory=set)
-    allow_hosts: set = field(default_factory=set)
-    requests: int = 0
-    _count_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def embed(self, body: dict) -> dict:
         """POST /v1/embeddings; a refusal or a failed load is an ApiError."""
         texts = texts_of(body)
         fmt = encoding_of(body)
-        with self._count_lock:
-            self.requests += 1
+        self.count()
         try:
             got = self.embedder.embed(texts)
         except Exception as e:      # a load or a pass that failed: a 500
@@ -120,74 +110,34 @@ class EmbeddingApp:
         return embeddings_document(got.vectors, got.tokens,
                                    self.served()["id"], fmt)
 
-    def load_state(self) -> str:
-        """/v1/models' state: ready unless the last load failed -- a model
-        not held is still served (its next request loads it)."""
-        return "failed" if self.embedder.state == "failed" else "ready"
+    def model_state(self) -> str:
+        return self.embedder.state
 
     def residency(self) -> dict:
-        from knurlogic.machine import identity
         st = self.embedder.status()
-        row = {"model": self.served()["id"], "capabilities": ["embeddings"],
-               "memory_bytes": self.served()["size_bytes"]
-               if st["state"] == "ready" else 0,
-               "nodes": [identity.identity().get("name") or "local"],
-               "state": st["state"], "rows": 1, "requests": None}
-        if st["error"]:
-            row["error"] = st["error"]
-        return {"object": "list", "data": [row]}
+        return residency_row(self.served(), st,
+                             self.served()["size_bytes"]
+                             if st["state"] == "ready" else 0)
 
 
-class EmbeddingHandler(Handler):
-    """http/server.Handler's guards, body limit and replies, with an
-    embedding model's routes in place of a chat model's."""
+class EmbeddingHandler(ModelHandler):
+    """model_server.ModelHandler with /v1/embeddings as its POST route."""
     app: EmbeddingApp = None  # type: ignore[assignment]  # set by make_server
 
-    def _get(self):
-        u = urlparse(self.path)
-        path = u.path.rstrip("/") or "/"
-        if path == "/v1/models":
-            return self._json(200, O.models_document(
-                self.app.served(), load_state=self.app.load_state()))
-        if path == "/health":
-            return self._json(200, {"status": "ok", "server": "knurlogic",
-                                    "model": self.app.embedder.state})
-        if path == "/v1/residency":
-            return self._json(200, self.app.residency())
-        h = self.app.routes.get(path)
-        if h is None:
-            return self._json(404, {"error": {"message": f"no route {path}",
-                                              "type": "not_found"}})
-        body, ctype = h(parse_qs(u.query), self.app.requests)
-        return self._send(200, body, ctype)
-
-    def _post(self):
-        path = urlparse(self.path).path.rstrip("/") or "/"
-        try:
-            raw = self._body()
-        except BodyError as e:
-            self.close_connection = True       # the unread body is left
-            return self._error(O.ApiError(e.status, str(e)))
+    def answer(self, path: str, raw: bytes) -> None:
         if path != EMBEDDINGS_PATH:
-            return self._error(O.ApiError(
+            raise O.ApiError(
                 404, f"{path}: this server holds an embedding model and "
-                     f"answers only {EMBEDDINGS_PATH}", type_="not_found"))
+                     f"answers only {EMBEDDINGS_PATH}", type_="not_found")
         try:
             body = json.loads(raw or b"{}")
         except ValueError as e:
-            return self._error(O.ApiError(400, f"invalid JSON: {e}"))
-        try:
-            return self._json(200, self.app.embed(body))
-        except O.ApiError as e:
-            return self._error(e)
+            raise O.ApiError(400, f"invalid JSON: {e}") from None
+        return self._json(200, self.app.embed(body))
 
 
 def make_server(app: EmbeddingApp, host: str, port: int):
-    from http.server import ThreadingHTTPServer
-    H = type("KnurlogicEmbeddingHandler", (EmbeddingHandler,), {"app": app})
-    srv = ThreadingHTTPServer((host, port), H)
-    srv.daemon_threads = True
-    return srv
+    return model_server.make_server(app, host, port, EmbeddingHandler)
 
 
 def served(artifact, embedder) -> Callable[[], dict]:
@@ -219,45 +169,22 @@ def status_fn(artifact, embedder) -> Callable:
 def serve(artifact, host: str, port: int, *,
           settings: dict | None = None) -> int:
     """Serve `artifact`'s embeddings until SIGTERM (the page's unload)."""
-    import signal
-
     from knurlogic.engine.embeddings import Embedder
     from knurlogic.interfaces import documents
 
-    from .lifecycle import bind_gated
-
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
-    settings = dict(settings or {})
     embedder = Embedder(str(artifact.path))
     stop = threading.Event()
     threading.Thread(target=embedder.warm, daemon=True).start()
     threading.Thread(target=embedder.watch, args=(stop,),
                      daemon=True).start()
     app = EmbeddingApp(
-        embedder, served(artifact, embedder),
+        embedder, served=served(artifact, embedder),
         routes=documents.routes(status_fn=status_fn(artifact, embedder)),
-        max_body=settings.get("max_body", DEFAULT_MAX_BODY),
-        allow_origins={o.rstrip("/")
-                       for o in settings.get("allow_origins") or ()},
-        allow_hosts={h.lower() for h in settings.get("allow_hosts") or ()})
-
-    def on_term(_sig, _frame):
-        raise KeyboardInterrupt
-    signal.signal(signal.SIGTERM, on_term)
-    servers = bind_gated(app, host, port, make_server)
-    for srv in servers[1:]:
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-    print(f"knurlogic embeddings on http://{host.split(',', 1)[0]}:{port}"
-          f"{EMBEDDINGS_PATH} ({artifact.name}, dropped after "
-          f"{embedder.idle_s:.0f} s idle, loaded again on demand)",
-          flush=True)
-    try:
-        servers[0].serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        stop.set()
-        for srv in servers:
-            srv.server_close()
-    return 0
+        **model_server.guard_settings(dict(settings or {})))
+    return model_server.run(
+        app, host, port, make_server,
+        f"knurlogic embeddings on http://{host.split(',', 1)[0]}:{port}"
+        f"{EMBEDDINGS_PATH} ({artifact.name}, dropped after "
+        f"{embedder.idle_s:.0f} s idle, loaded again on demand)", stop)

@@ -64,7 +64,7 @@ because a local model is slower than the hosted one. Pointed at the page
 | `POST /v1/messages/count_tokens` | Anthropic token count |
 | `POST /v1/responses` | OpenAI Responses: function tools, streaming, reasoning summaries |
 | `POST /api/chat`, `/api/generate`, `/api/show`; `GET /api/tags`, `/api/version` | Ollama (streaming NDJSON by default) |
-| `GET /v1/models` | the model: `id`, `status` (`loading`, `ready`, `failed`, or why memory is short), `capabilities` (text, vision, thinking; embeddings for an embedding model), `size_bytes`, `context_length`, `sampling_defaults`, `thinking` levels |
+| `GET /v1/models` | the model: `id`, `status` (`loading`, `ready`, `failed`, or why memory is short), `capabilities` (text, vision, thinking; embeddings for an embedding model; audio for a speech model), `size_bytes`, `context_length`, `sampling_defaults`, `thinking` levels |
 | `GET /health` | `{"status": "ok", ...}` |
 | `GET /v1/residency` | the model, its memory, state, requests waiting and running, recovery |
 | `POST /v1/ensure` | load or switch to a model ([loading-models.md](loading-models.md)) |
@@ -94,6 +94,48 @@ the server itself stays up until it is unloaded. A model from the Hugging Face
 cache is named by its repo id (`mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ`),
 as in `/models.json`. Through the page (`http://127.0.0.1:8899/v1/embeddings`)
 the request reaches the embedder on whichever Mac holds it.
+
+## Transcription
+
+A speech model (a Whisper conversion such as
+`mlx-community/whisper-large-v3-turbo`: `model_type` `whisper`) is listed
+in `/models.json` with `kind: "speech"`, tagged SPEECH in the picker, and
+loads like any model on its own port; `GET /v1/models` lists it with
+`capabilities: ["audio"]`. Its server answers one thing:
+
+| endpoint | |
+|---|---|
+| `POST /v1/audio/transcriptions` | OpenAI transcription, `multipart/form-data`: `file` (audio, or a video with an audio track), `model`, `language` (ISO code; omitted, Whisper detects it), `prompt` (names, spellings), `temperature` (0 by default: Whisper's fallback ladder), `response_format` (`json`, `text`, `srt`, `vtt`, `verbose_json`), `timestamp_granularities[]` (`segment`, `word`; `verbose_json` only) |
+
+plus `GET /v1/models`, `/health`, `/v1/residency` and `/status.json`.
+`json` is `{"text"}`; `srt` and `vtt` are cues from Whisper's segments;
+`verbose_json` is OpenAI's `task`, `language`, `duration`, `text`,
+`segments[]` and, with `word`, `words[]` of exactly `{word, start, end}`.
+
+```bash
+curl http://127.0.0.1:PORT/v1/audio/transcriptions \
+  -F file=@clip.m4a -F model=mlx-community/whisper-large-v3-turbo \
+  -F response_format=verbose_json -F 'timestamp_granularities[]=word'
+```
+
+Word times are not Whisper's own: the transcript is aligned against the
+audio by `mlx-community/Qwen3-ForcedAligner-0.6B-4bit`, which must be in
+a model store on the same Mac (the Hugging Face cache is one; nothing is
+downloaded). It loads with the first `word` request and stays beside the
+speech model. Without it `segment` still works and `word` answers 400
+(`code: "aligner_missing"`). A word the aligner could not time keeps a
+place inside its segment and is listed by index in
+`knurlogic.alignment.untimed`, beside each window's report
+(`knurlogic.alignment.windows`: `start`, `end`, `words`, `matched`,
+`aligned`, and `reason` when it did not hold); a client that reads only
+`words[]` still works. The aligner knows 11 languages (en, zh, yue, fr,
+de, it, ja, ko, pt, ru, es); in another the words come back untimed.
+
+Audio is decoded by the `ffmpeg` on `PATH`. Without it the route answers
+503 (`code: "ffmpeg_missing"`); a file with no audio track is a 400 on
+`file`. The chat routes on a speech model's port answer 400, as a chat
+model's port does on `/v1/audio/transcriptions`. The page's router does
+not forward transcriptions yet: send them to the speech model's own port.
 
 The Responses API keeps no conversation: `previous_response_id` and
 `store: true` are refused, so resend the input.

@@ -37,14 +37,25 @@ NON_CHAT_MODEL_TYPES = frozenset({
     # text/embedding encoders
     "bert", "nomic_bert", "roberta", "distilbert", "xlm-roberta",
     "gte", "e5",
-    # audio (ASR)
-    "whisper",
+    # audio towers served only beside a speech model (the forced aligner)
+    "qwen3_asr", "qwen3_forced_aligner",
     # vision-only towers (no LM head)
     "clip", "clip_vision_model", "siglip", "siglip_vision_model",
     "siglip2", "siglip2_vision_model",
     # background/segmentation and other image-to-image utility models
     "rmbg", "briarmbg", "segformer",
 })
+
+#: `model_type` values served as speech models: their own `serve` process
+#: answering POST /v1/audio/transcriptions (docs/design/transcription.md),
+#: listed with kind "speech" rather than "chat".
+SPEECH_MODEL_TYPES = frozenset({"whisper"})
+
+
+def kind_of(model_type: str) -> str:
+    """"speech" for a speech model's model_type, else "chat"."""
+    return "speech" if model_type in SPEECH_MODEL_TYPES else "chat"
+
 
 #: Where each tool keeps its models. Env var first, then the defaults it
 #: ships with. Adding a store is a line, which is the point -- there will be
@@ -76,6 +87,7 @@ class Found:
     model_type: str = ""
     is_vq: bool = False
     model_file: str | None = None
+    kind: str = "chat"               # chat | speech (kind_of)
     servable: bool = False
     why: str = ""                    # why not, when not
     extra: dict = field(default_factory=dict)
@@ -223,11 +235,12 @@ def _from_config_dir(d: Path, store: str) -> Found | None:
     not_chat = a.model_type in NON_CHAT_MODEL_TYPES
     return Found(name=name, path=d, store=store, format="mlx",
                  bytes_on_disk=size, model_type=a.model_type, is_vq=a.is_vq,
-                 model_file=a.model_file, servable=size > 0 and not not_chat,
+                 model_file=a.model_file, kind=kind_of(a.model_type),
+                 servable=size > 0 and not not_chat,
                  why=("" if size and not not_chat else
                       f"model_type {a.model_type!r} is not a chat model "
-                      "this engine serves as one (an embedder, ASR or "
-                      "vision-only tower)" if not_chat and size else
+                      "this engine serves as one (an embedder, an aligner "
+                      "or a vision-only tower)" if not_chat and size else
                       "config.json but no weight files -- an "
                       "interrupted or evicted download"))
 
@@ -408,6 +421,8 @@ def render(rows: list, working_set_bytes: int = 0) -> str:
             # set by interfaces/drafting.find_models (the head that loads)
             if f.extra.get("mtp_head"):
                 state += "  [MTP]"
+            if f.kind == "speech":
+                state += "  [speech]"
         L.append(f"{f.store:<12}{f.name[:43]:<44}{f.gib:>7.1f}G  {state}")
     # Three different counts, kept apart because they answer three different
     # questions: is it here, can this engine read it, will it fit.

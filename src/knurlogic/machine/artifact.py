@@ -98,6 +98,13 @@ class Artifact:
             "embedding" in self.name.lower()
 
     @property
+    def kind(self) -> str:
+        """"speech" for a speech model (machine/discover.kind_of), else
+        "chat"."""
+        from knurlogic.machine.discover import kind_of
+        return kind_of(self.model_type)
+
+    @property
     def geometries(self) -> dict:
         """{(d, K): module_count} -- what the kernels will actually dispatch."""
         out: dict = {}

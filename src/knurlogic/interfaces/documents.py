@@ -132,6 +132,9 @@ def models_document(serving: str = "", flagged=None):
                 "identity": artifact_identity(f.path),
                 "size_bytes": f.bytes_on_disk, "model_type": f.model_type,
                 "is_vq": f.is_vq, "servable": f.servable, "why": f.why,
+                # chat or speech (machine/discover.kind_of): the picker
+                # tags a speech model and its port answers audio only
+                "kind": f.kind,
                 "mtp": bool(f.extra.get("mtp_head")),
                 # a family for model_type and a tower in this config.json
                 "vision": vision_registry.registered(f.model_type, f.path),

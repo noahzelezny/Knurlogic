@@ -82,7 +82,7 @@ def test_models_json_carries_update(tmp_path, monkeypatch):
     d = snap(tmp_path, "org/m", OLD)
     f = SimpleNamespace(name="org/m", path=d, store="huggingface",
                         bytes_on_disk=10, model_type="qwen3_5", is_vq=False,
-                        servable=True, why="", extra={})
+                        kind="chat", servable=True, why="", extra={})
     monkeypatch.setitem(documents._MODELS, "rows", [f])
     monkeypatch.setattr(documents, "_room", lambda *a: None)
     monkeypatch.setattr(documents, "_splits", lambda *a: {"splits": None})

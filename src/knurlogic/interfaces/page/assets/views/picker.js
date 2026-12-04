@@ -169,6 +169,7 @@ function renderPicker(){
           ${m.is_vq?'<span class="tag">VQ</span>':''}
           ${m.mtp?'<span class="tag">MTP</span>':''}
           ${isVision(m)?'<span class="tag">VISION</span>':''}
+          ${m.kind==='speech'?'<span class="tag" title="a speech model: POST /v1/audio/transcriptions">SPEECH</span>':''}
           ${m.update?`<span class="tag" data-upd="${esc(m.name)}"
             title="a newer version is on Hugging Face">update</span>`:''}
           <span class="vs${m.room&&m.room.small?' low-headroom':''}"${m.room?` title="${

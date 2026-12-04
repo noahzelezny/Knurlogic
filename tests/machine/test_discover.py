@@ -128,3 +128,29 @@ def test_exo_model_dirs_follow_exos_own_resolution():
                           "EXO_MODELS_DIRS": "/a:/b",
                           "EXO_MODELS_READ_ONLY_DIRS": "/r"}, "darwin", "/h")
     assert got == [Path("/d"), Path("/a"), Path("/b"), Path("/r")]
+
+
+def test_a_whisper_model_is_a_servable_speech_model(tmp_path):
+    """docs/design/transcription.md: whisper left NON_CHAT_MODEL_TYPES as
+    the speech kind -- its own server, answering transcriptions."""
+    _mlx_model(tmp_path / "store" / "whisper-large-v3-turbo",
+               model_type="whisper")
+    rows = discover.find(include_defaults=False, extra=[tmp_path / "store"])
+    w = next(r for r in rows if r.name == "whisper-large-v3-turbo")
+    assert (w.kind, w.servable, w.why) == ("speech", True, "")
+    assert "[speech]" in discover.render(rows)
+
+
+def test_the_forced_aligner_is_found_but_not_servable_on_its_own(tmp_path):
+    _mlx_model(tmp_path / "hub" / "models--mlx-community--Qwen3-ForcedAligner"
+               "-0.6B-4bit" / "snapshots" / "abc", model_type="qwen3_asr")
+    rows = discover.find_named("mlx-community/Qwen3-ForcedAligner-0.6B-4bit",
+                               extra=[tmp_path / "hub"],
+                               include_defaults=False)
+    (a,) = rows
+    assert a.servable is False and a.kind == "chat"
+
+
+def test_a_chat_model_is_the_chat_kind(tmp_path):
+    assert discover.kind_of("qwen3_5") == "chat"
+    assert discover.kind_of("whisper") == "speech"

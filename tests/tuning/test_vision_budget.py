@@ -251,7 +251,8 @@ def test_the_models_listing_loads_no_artifact(tmp_path, monkeypatch):
     from knurlogic.interfaces import documents
     d = _with_head(_rung(tmp_path / "v"), 3 << 20)
     rows = [SimpleNamespace(name=f"m{i}", path=d, store="t", bytes_on_disk=1,
-                            model_type="qwen3_5", is_vq=False, servable=True,
+                            model_type="qwen3_5", is_vq=False, kind="chat",
+                            servable=True,
                             why="", extra={"mtp_head": True})
             for i in range(80)]
 

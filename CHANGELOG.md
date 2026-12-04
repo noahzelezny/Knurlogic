@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Transcription
+
+* `POST /v1/audio/transcriptions`, OpenAI's shape: a Whisper model
+  (`model_type` `whisper`) is a speech model, listed with `kind: "speech"`
+  in `/models.json` and `capabilities: ["audio"]` in `/v1/models`, served
+  on its own port. `json`, `text`, `srt`, `vtt` and `verbose_json`;
+  `timestamp_granularities[]` `segment` and `word`.
+* Word times come from a forced aligner
+  (`mlx-community/Qwen3-ForcedAligner-0.6B-4bit`, found in the model
+  stores), never from Whisper's DTW: windows of up to 120 s on segment
+  boundaries, then Scout's repairs. Words the aligner could not time are
+  listed in `verbose_json`'s `knurlogic.alignment.untimed`.
+* Whisper (mlx-whisper 0.4.3) and the aligner (mlx-audio 0.5.4) are
+  vendored; no new dependency. Audio is decoded by `ffmpeg` on `PATH`.
+* `/loaded.json`'s rows carry `kind`; the shapes of `/models.json` and
+  `/loaded.json` are pinned by tests.
+
 ### Drafting
 
 * The draft-or-plain controller and the verify-width picker choose the
