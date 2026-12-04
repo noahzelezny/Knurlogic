@@ -946,15 +946,14 @@ class Scheduler(MemoryGuard, PromptCacheCommands):
 
     def _take_conversation(self, job: Job, tokens: list, uid: int) -> None:
         """The conversation checkpoint a request was served from, at its own
-        messages' end, taken over from a keep-latest session (the worker it
-        forks from): the request makes no checkpoint there of its own -- it
-        is cached -- and the worker's next step would delete the worker's.
-        Owned as this request's step (`uid`), so a keep-latest fork's own
-        answer does not replace it either. A fork pinned and saved at that
-        point then holds it (PromptCache.take_over)."""
+        messages' end, owned as this request's step (`uid`): the request
+        makes no checkpoint there of its own -- it is cached -- so its own
+        keep-latest answer would delete it, as would the worker's next step
+        when the request is a fork taking it over. A fork pinned and saved
+        at that point then holds it (PromptCache.take_over)."""
         take = getattr(self.cache, "take_over", None)
         if take is not None and take(tokens, entry_owner(job, uid, "user")):
-            logger.info("prompt cache: session %s took over the %d-token "
+            logger.info("prompt cache: session %s holds the %d-token "
                         "conversation checkpoint it was served from",
                         job.session, len(tokens))
 

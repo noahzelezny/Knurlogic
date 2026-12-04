@@ -60,7 +60,8 @@ _FIELDS = {
     # rank votes on holding its part, then writes each whole one's
     # entry.json (engine/prompt_cache/layers.commit)
     "commit_entries": ("entries",),
-    # a fork took a keep-latest session's conversation checkpoint
+    # a step took the conversation checkpoint it was served from (a fork's
+    # from a keep-latest session, or its own session's restamped)
     # (prompt_cache/memory.PromptCache.take_over): the same owner on every
     # rank, so its save writes the same entry everywhere
     "take_over": ("tokens", "owner"),

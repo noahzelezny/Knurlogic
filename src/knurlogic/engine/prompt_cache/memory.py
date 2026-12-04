@@ -151,18 +151,30 @@ class PromptCache:
         return out
 
     def take_over(self, tokens, owner: dict | None) -> bool:
-        """`owner`'s session takes the entry of `tokens` from a keep-latest
+        """`owner`'s step holds the conversation checkpoint of `tokens` it
+        was served from. Its own session's: restamped to this step, so
+        this step's answer (keep-latest) does not delete the checkpoint its
+        next turn continues from -- a request re-sent after a park, served
+        whole from the restored checkpoint, makes none of its own, and the
+        next turn re-prefilled from the system prompt (50k tokens, 397B on
+        the M4, 2026-12-03). Another session's: taken from a keep-latest
         session (one that never resumes from an earlier step, so it loses
         nothing): a fork served from the worker's conversation checkpoint
-        holds it from then on -- the worker's next step no longer deletes
-        it, and the fork's save writes it, under the fork's name (not on
-        disk under that name yet). Returns whether it moved."""
+        holds it from then on, and the fork's save writes it, under the
+        fork's name (not on disk under that name yet). Returns whether the
+        owner record changed."""
         t = tuple(tokens)
         meta = self.owners.get(t)
         o = owner or {}
         s = o.get("session")
-        if not s or meta is None or meta.get("step") is None or \
-                meta["session"] == s:
+        if not s or meta is None:
+            return False
+        if meta["session"] == s:
+            if meta.get("step") == o.get("step"):
+                return False
+            meta["step"] = o.get("step")
+            return True
+        if meta.get("step") is None:
             return False
         self.owners[t] = {"session": s, "role": o.get("role"),
                           "run": o.get("run"),

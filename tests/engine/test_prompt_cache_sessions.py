@@ -290,6 +290,27 @@ def test_rank_0_journals_owner_drop_and_pin_and_a_follower_applies_them(
     assert not apply_cache_op({"op": "set"}, follower, "m", last, None)
 
 
+def test_a_step_served_whole_from_its_own_checkpoint_keeps_it():
+    """A request re-sent after a park is served whole from its restored
+    conversation checkpoint and makes none of its own: the checkpoint is
+    restamped to that step, so the step's keep-latest answer does not
+    delete it, and the next turn continues from it rather than from the
+    system prompt."""
+    from mlx_lm.models.cache import ArraysCache
+
+    def state():                  # a hybrid's recurrent state: not trimmable
+        c = ArraysCache(1)
+        c[0] = mx.zeros((1, 4))
+        return [c]
+    pc = PromptCache(10)
+    pc.insert("m", [1, 2, 3], state(), "user", owner=_own("w"))  # restored
+    worker = dict(_own("w"), step=69, latest=True)
+    assert pc.take_over([1, 2, 3], worker)
+    assert not pc.take_over([1, 2, 3], worker)              # already this step's
+    pc.insert("m", [1, 2, 3, 4, 5], state(), "assistant", owner=worker)
+    assert {tuple(t) for _, t in pc.of_session("w")} == {(1, 2, 3), (1, 2, 3, 4, 5)}
+
+
 def test_a_take_over_moves_only_a_keep_latest_entry_and_rides_the_journal():
     """A fork takes a keep-latest worker's entry, never a plain session's
     (it may resume from any of its steps); the follower's side map moves
