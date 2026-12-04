@@ -58,6 +58,12 @@ class OutOfMemory(RuntimeError):
         self.memory = memory
 
 
+#: a prompt this long has its admission's terms logged (_picked), fitted
+#: or not: the 397B's 87k-token prefill crashed Metal with the guard
+#: silent (2026-12-03), and the log could not say which term was wrong
+TERMS_LOGGED_FROM = 32768
+
+
 def _terms(mem: dict) -> str:
     """Scheduler._memory on one log line, in GiB."""
     def g(v):
@@ -569,12 +575,12 @@ class MemoryGuard:
         for c in chunks:
             fits, full, room = self._room_for(n_tokens, checkpoints, c)
             if fits:
-                self._picked(c, n_tokens, room)
+                self._picked(c, n_tokens, room, full)
                 return "full"
         for c in chunks:
             fits, need, room = self._room_for(n_tokens, (), c)
             if fits:
-                self._picked(c, n_tokens, room)
+                self._picked(c, n_tokens, room, need)
                 logger.info("a %d-token prompt admitted without checkpoints: "
                             "%.1f GiB free, with them it would take %.1f; %s",
                             n_tokens, room / GIB, full / GIB,
@@ -609,8 +615,13 @@ class MemoryGuard:
             f"{chunks[-1]} tokens at a time. Send a shorter conversation, "
             f"or serve a smaller model", mem)
 
-    def _picked(self, chunk: int, n_tokens: int, room: int) -> None:
+    def _picked(self, chunk: int, n_tokens: int, room: int,
+                need: int) -> None:
         self._chunk_pick = chunk
+        if n_tokens >= TERMS_LOGGED_FROM:
+            logger.info("a %d-token prompt admitted at chunk %d: %s",
+                        n_tokens, chunk,
+                        _terms(self._memory(n_tokens, need, room, chunk)))
         if chunk < self.prefill_step_size:
             logger.info("a %d-token prompt is prefilled %d tokens at a time "
                         "(not %d) to fit the memory left: a %.1f GiB "

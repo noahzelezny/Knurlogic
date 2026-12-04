@@ -994,6 +994,23 @@ def test_one_long_prefill_leaves_no_reserve_on_an_idle_ring():
     assert 5.5 < t < 6.5                          # on the measured line
 
 
+def test_a_long_prompt_logs_its_admissions_terms_at_the_full_chunk(caplog):
+    """The 397B's 87k-token prefill crashed Metal at chunk 2048 with the
+    guard silent: a long prompt's admission now says its terms, fitted at
+    the launch chunk or not; a short one stays quiet."""
+    import logging
+
+    s = _glm_flash_ring(-100 * MG.GIB)               # the peer far under
+    with caplog.at_level(logging.INFO, logger=MG.__name__):
+        assert s._make_room(14000) == "full"
+        assert not caplog.records
+        assert s._make_room(MG.TERMS_LOGGED_FROM) == "full"
+    assert s._chunk_pick == 2048
+    msg = caplog.records[-1].message
+    assert f"{MG.TERMS_LOGGED_FROM}-token prompt admitted at chunk 2048" \
+        in msg and "limit" in msg and "need" in msg and "need -" not in msg
+
+
 def test_a_long_prompt_on_the_tight_rank_takes_a_smaller_chunk(caplog):
     """53k tokens at 2048 would need ~15.5 GiB of transient; the M3 has
     ~15.6 free past its floor, short of the prompt's cache beside it. At
