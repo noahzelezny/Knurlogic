@@ -1,7 +1,7 @@
 """The page's router to model servers: one address for every model here and
-on peers. POST /v1/messages, /v1/chat/completions, count_tokens and
-/v1/embeddings by
-`model` (`route`; a model on two Macs is two instances, picked by
+on peers. POST /v1/messages, /v1/chat/completions, count_tokens,
+/v1/embeddings and /v1/audio/transcriptions by `model` (a transcription's
+multipart form field) (`route`; a model on two Macs is two instances, picked by
 `<id>@<machine>`, X-Knurlogic-Machine or the session: `pick`), the page's
 chat (`proxy_chat`), GET /v1/models (`route_models_document`), and the
 streaming that carries the answer back (`stream`, with a cluster job's
@@ -177,7 +177,9 @@ def stream(handler, url: str, body: bytes, timeout: float = 3600,
 #: the client's labels (telemetry.md) and its cache retention: passed up
 #: to the model server, which owns the prompt-cache entries by them
 CLIENT_HEADERS = ("X-Client", "X-Client-Session", "X-Client-Run",
-                  "X-Client-Role", "X-Cache-Retain", "X-Cache-Keep")
+                  "X-Client-Role", "X-Cache-Retain", "X-Cache-Keep",
+                  # a transcription's multipart boundary rides in it
+                  "Content-Type")
 
 
 def _client_headers(handler) -> dict:
@@ -223,7 +225,8 @@ def proxy_chat(handler, where: str, body: bytes) -> None:
 #: a client pointed at this page (Claude Code, an OpenAI SDK) uses,
 #: Claude Code's token count (it names the model too), and embeddings.
 ROUTE_PATHS = ("/v1/messages", "/v1/chat/completions",
-               "/v1/messages/count_tokens", "/v1/embeddings")
+               "/v1/messages/count_tokens", "/v1/embeddings",
+               "/v1/audio/transcriptions")
 
 
 ROUTE_S = 2.0
@@ -389,8 +392,31 @@ def _remember(session: str, base: str) -> None:
         _AFFINITY.pop(next(iter(_AFFINITY)))
 
 
+def _model_field(handler, body: bytes) -> tuple:
+    """(JSON document or None, its `model`): a JSON body's, or a
+    multipart form's `model` field (a transcription; its `<id>@<machine>`
+    is left in the form, the speech server answers for one model)."""
+    ctype = (getattr(handler, "headers", None) or {}).get(
+        "Content-Type") or ""
+    if ctype.lower().startswith("multipart/"):
+        from knurlogic.interfaces.http import audio
+        from knurlogic.interfaces.http.openai import ApiError
+        try:
+            fields = audio.multipart(ctype, body)
+        except ApiError:
+            return None, None
+        got = fields.get("model")
+        return None, got[-1].text.strip() if got else None
+    try:
+        doc = json.loads(body or b"{}")
+    except ValueError:
+        return None, None
+    return (doc, doc.get("model")) if isinstance(doc, dict) \
+        else (None, None)
+
+
 def route(handler, path: str, body: bytes, fetch=None) -> None:
-    """POST /v1/messages or /v1/chat/completions on the page: forward to
+    """POST a ROUTE_PATHS request on the page: forward to
     the running knurlogic server whose model id is the request's `model`.
 
     Claude Code takes ONE base URL and names a model per tier; each
@@ -400,11 +426,7 @@ def route(handler, path: str, body: bytes, fetch=None) -> None:
     to those servers -- the same allow-list the page's chat uses. A model
     running on two Macs: `<id>@<machine>` or the X-Knurlogic-Machine
     header picks one; a session stays on the one that served it."""
-    try:
-        doc = json.loads(body or b"{}")
-    except ValueError:
-        doc = None
-    asked = doc.get("model") if isinstance(doc, dict) else None
+    doc, asked = _model_field(handler, body)
     model, machine = split_instance(asked)
     machine = machine or (handler.headers.get(MACHINE_HEADER) or "").strip()
     session = (handler.headers.get("X-Client-Session") or "").strip()
@@ -433,7 +455,7 @@ def route(handler, path: str, body: bytes, fetch=None) -> None:
             models=running))
         return
     _remember(session, base)
-    if asked != model:            # `<id>@<machine>`: the server knows <id>
+    if asked != model and doc is not None:   # the server knows <id>
         body = json.dumps(dict(doc, model=model)).encode()
     stream(handler, peers.upstream(base, path), body, base=base)
 

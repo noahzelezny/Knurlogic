@@ -15,10 +15,11 @@ from knurlogic.machine import identity
 def peer_relay(handler, method: str, path: str, body: bytes,
                fetch=None) -> None:
     """GET /peer/v1/models, POST /peer/v1/chat/completions, /v1/messages,
-    /v1/messages/count_tokens, /v1/embeddings -- on the machine holding
-    the model, for a peer page whose router or chat names it. The caller has passed
-    peer_refusal. Resolved by model name against the servers this machine
-    started (local_models) and streamed back as it arrives."""
+    /v1/messages/count_tokens, /v1/embeddings, /v1/audio/transcriptions --
+    on the machine holding the model, for a peer page whose router or chat
+    names it. The caller has passed peer_refusal. Resolved by model name
+    against the servers this machine started (local_models) and streamed
+    back as it arrives."""
     if path == prompt_cache.PROMPT_CACHE_PATH or path.startswith(
             prompt_cache.PROMPT_CACHE_PATH + "/"):
         # a peer page managing the prompt cache of a model this machine

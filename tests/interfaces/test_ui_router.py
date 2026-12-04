@@ -23,6 +23,10 @@ def _serve(handler_cls):
     return srv, f"http://127.0.0.1:{srv.server_address[1]}"
 
 
+#: the Content-Type each fake model server was sent
+CTYPES: list = []
+
+
 def _fake_model(model_id, seen):
     """A knurlogic model server as far as the router can tell: /v1/models,
     a streamed chat, and POST /settings.json with a per-knob report."""
@@ -49,6 +53,7 @@ def _fake_model(model_id, seen):
             body = self.rfile.read(n)
             seen.append((model_id, self.path, body,
                          self.headers.get("Origin")))
+            CTYPES.append(self.headers.get("Content-Type"))
             if self.path == "/settings.json":
                 want = json.loads(body)
                 out = json.dumps({"applied": {k: "applied now"
@@ -111,6 +116,25 @@ def test_routes_by_model_and_streams_through(cluster):
         ("glm-peer", "/v1/messages"), ("qwen-local", "/v1/chat/completions")]
     # the body goes as the client sent it
     assert json.loads(seen[0][2]) == {"model": "glm-peer", "stream": True}
+
+
+def test_a_transcription_routes_by_its_forms_model_field(cluster):
+    """A multipart upload is routed by its `model` form field and goes
+    through byte for byte, its boundary in the Content-Type with it."""
+    page, _, _, seen = cluster
+    ctype = "multipart/form-data; boundary=XX"
+    body = (b'--XX\r\nContent-Disposition: form-data; name="model"\r\n\r\n'
+            b'glm-peer\r\n--XX\r\nContent-Disposition: form-data; '
+            b'name="file"; filename="a.wav"\r\n\r\nRIFF\r\n--XX--\r\n')
+    CTYPES.clear()
+    req = urllib.request.Request(page + "/v1/audio/transcriptions",
+                                 data=body, method="POST",
+                                 headers={"Content-Type": ctype})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        assert r.status == 200
+    assert [(m, p, b) for m, p, b, _ in seen] == [
+        ("glm-peer", "/v1/audio/transcriptions", body)]
+    assert CTYPES[0] == ctype and len(CTYPES) == 1
 
 
 def test_an_unknown_model_is_a_404_listing_what_runs(cluster):
