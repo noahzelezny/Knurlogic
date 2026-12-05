@@ -55,7 +55,8 @@ const _TAIL=/[-_]?(?:vq[-_])?(?:\d+(?:\.\d+)?bpw|\d+bit|bf16|fp16|mlx|vq[-_]base
 // build -- qwen4exp_vq_packed_mixL01p4q is not a model anybody publishes --
 // and it groups under its architecture ("Qwen3.8 Flash-Next · VQ").
 // Left ungrouped they were 14 rows of one, which is the wall again.
-const ARCHLABEL={qwen4_exp_text:'Qwen3.8 Flash-Next', qwen3_5_moe_text:'Qwen3.5 MoE',
+const ARCHLABEL={qwen4_exp_text:'Qwen3.8 Flash-Next', qwen4_moe_text:'Qwen4-35B',
+  qwen3_5_moe_text:'Qwen3.5 MoE',
   qwen3_5_text:'Qwen3.8 27B', glm5_next_text:'GLM-5.3 Flash',
   gemma4_text:'Gemma 4', deepseek_v4:'DeepSeek V4'};
 const FAMS=[[/glm/,'GLM'],[/deepseek/,'DeepSeek'],[/gemma/,'Gemma'],

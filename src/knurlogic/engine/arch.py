@@ -43,6 +43,11 @@ def host_for(module: str) -> str:
 #: listed in the family's manifest.
 ARCH_FOR_MODEL_TYPE = _MAPS["arch_for_model_type"]
 
+#: module -> the other mlx_lm.models names it is registered under: a
+#: model_type released under a new name with the same arithmetic
+#: (qwen4_moe is qwen4_exp), which mlx-lm's loader imports by that name.
+ARCH_ALIASES = _MAPS["arch_aliases"]
+
 #: Modules that inherit another's arithmetic. A drift in the base reaches
 #: every artifact of the subclass, which is how one file came to cover 11.
 ARCH_DEPENDS_ON = _MAPS["arch_depends_on"]

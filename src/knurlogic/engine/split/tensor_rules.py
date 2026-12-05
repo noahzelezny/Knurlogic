@@ -333,6 +333,7 @@ CACHE_LAYERS = {
     "qwen3_5": {"linear_attn": DELTANET, "self_attn": KV},
     "qwen3_5_moe": {"linear_attn": DELTANET, "self_attn": KV},
     "qwen4_exp": {"linear_attn": DELTANET, "self_attn": KV},
+    "qwen4_moe": {"linear_attn": DELTANET, "self_attn": KV},
     "deepseek_v4": {"attn": WHOLE},
 }
 

@@ -1,4 +1,5 @@
-# MLX port of Qwen3.8-Flash-Next (HF model_type: qwen4_exp)
+# MLX port of Qwen3.8-Flash-Next (HF model_type: qwen4_exp; also
+# Qwen4-35B-A3B, qwen4_moe: the same model released under a new name)
 # New compared to qwen3_next: QSA sparse attention, gated residual
 # (hyper-connections), sharded n-gram / PLE embedding, split deltanet projections.
 
@@ -207,11 +208,14 @@ class TextArgs(BaseModelArgs):
                 for i in range(self.num_hidden_layers)
             ]
         else:
-            # the reference calls a QSA layer "qwen_sparse_attention" and
-            # reads a checkpoint's "full_attention" as one; this file calls
-            # it "full_attention" (its Attention always runs the indexer)
+            # the reference calls a QSA layer "qwen_sparse_attention"
+            # (qwen4_exp) or "indexed_attention" (qwen4_moe) and reads a
+            # checkpoint's "full_attention" as one; this file calls it
+            # "full_attention" (its Attention always runs the indexer)
             self.layer_types = [
-                "full_attention" if t == "qwen_sparse_attention" else t
+                "full_attention"
+                if t in ("qwen_sparse_attention", "indexed_attention")
+                else t
                 for t in self.layer_types
             ]
         bad = sorted(set(self.layer_types)
@@ -222,6 +226,12 @@ class TextArgs(BaseModelArgs):
             raise ValueError(
                 f"qwen4_exp config has {len(self.layer_types)} layer_types "
                 f"for {self.num_hidden_layers} layers")
+        # qwen4_moe's reference has defaults for the indexer where
+        # qwen4_exp's has none (configuration_qwen4_moe.py)
+        if self.model_type.startswith("qwen4_moe"):
+            for k, v in QWEN4_MOE_INDEXER_DEFAULTS.items():
+                if getattr(self, k) is None:
+                    setattr(self, k, v)
         missing = [k for k in ("indexer_n_heads", "indexer_kv_heads",
                                "indexer_head_dim", "indexer_budget",
                                "indexer_compress_ratio")
@@ -238,6 +248,13 @@ class TextArgs(BaseModelArgs):
         gate = self.output_gate_type or self.hidden_act
         if gate not in ("sigmoid", "silu"):
             raise ValueError(f"unsupported qwen4_exp output gate {gate!r}")
+
+
+#: Qwen4MoeTextConfig's indexer defaults (knurlogic vendored edit 5)
+QWEN4_MOE_INDEXER_DEFAULTS = {
+    "indexer_n_heads": 4, "indexer_kv_heads": 1, "indexer_head_dim": 256,
+    "indexer_budget": 2048, "indexer_compress_ratio": 4,
+}
 
 
 @dataclass

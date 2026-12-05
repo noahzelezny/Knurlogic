@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Models
+
+- Qwen4 (`qwen4_moe`, Qwen4-35B-A3B) loads through the Qwen 3.8 (`qwen4_exp`) code: the same architecture under a new name. Not yet checked against the real weights.
+
 ### Transcription
 
 * `POST /v1/audio/transcriptions`, OpenAI's shape: a Whisper model

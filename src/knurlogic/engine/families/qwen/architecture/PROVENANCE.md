@@ -118,6 +118,15 @@ on the files before these edits and passes after.
    [qwen4_exp/layer_types] (crashed on the linear cache -> 1.6e-6),
    test_qwen4_exp_refuses_*, test_qwen4_exp_without_ple_layer_ids_has_no_ple_layer.
 
+   Extended 2026-12-04 for qwen4_moe (Qwen4-35B-A3B; transformers'
+   modeling_qwen4_moe is modeling_qwen4_exp's numbers under a new name):
+   its reference name for a QSA layer, `indexed_attention`, reads as
+   `full_attention` too, and a qwen4_moe_text config that leaves out an
+   indexer_* key takes Qwen4MoeTextConfig's default (4 / 1 / 256 / 2048 /
+   4; qwen4_exp's reference has none, so a qwen4_exp config is still
+   refused). The released config sets every one, so it changes nothing
+   there. Tests: tests/engine/test_qwen4_moe.py.
+
 ### Edit 6, config defaults and layer_types (qwen3_5.py; so also qwen3_5_moe)
 
 6. **Absent keys and layer_types.** The taken `TextModelArgs` defaults were

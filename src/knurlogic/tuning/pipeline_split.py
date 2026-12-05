@@ -20,7 +20,8 @@ from knurlogic.tuning import fit, measured
 #: own index fixups there); anything else is refused with a reason
 PIPELINE_TYPES = ("qwen3_5", "qwen3_5_moe", "qwen3_5_text",
                   "qwen3_5_moe_text", "glm5_next", "qwen4_exp",
-                  "qwen4_exp_text", "deepseek_v4")
+                  "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text",
+                  "deepseek_v4")
 
 _PIPELINE_WHY_NOT = {
     "gemma4": "gemma4 shares KV across layers (a layer reads a cache another "

@@ -98,7 +98,7 @@ def register(*names: str, override: bool = False) -> list:
     """
     wanted = _with_dependencies(list(names) or available())
     done = []
-    from knurlogic.engine.arch import host_for
+    from knurlogic.engine.arch import ARCH_ALIASES, host_for
 
     for name in wanted:
         src, is_pkg = source_for(name)
@@ -129,10 +129,15 @@ def register(*names: str, override: bool = False) -> list:
         # is how both knurlogic's VQ runtime and a published bundle resolve
         # their base. Same module object under both names, so there is one
         # arithmetic. A module mlx-lm already has is left alone.
-        alias = f"mlx_lm.models.{name}"
-        if alias != target and alias not in sys.modules:
-            sys.modules[alias] = mod
-            _installed.append(alias)
+        # A model_type released under a new name (ARCH_ALIASES) is the same
+        # module object under that name too. An override re-points only the
+        # names this module put there; mlx-lm's own stay its own.
+        for n in (name, *ARCH_ALIASES.get(name, ())):
+            alias = f"mlx_lm.models.{n}"
+            if alias != target and (alias not in sys.modules or
+                                    (override and alias in _installed)):
+                sys.modules[alias] = mod
+                _installed.append(alias)
         done.append(name)
     return done
 

@@ -53,7 +53,7 @@ def manifests() -> list:
 
 def build_maps() -> dict:
     """The tables the generic engine reads, built from the manifests."""
-    arch_for_type, host, depends, prefill = {}, {}, {}, {}
+    arch_for_type, host, depends, prefill, aliases = {}, {}, {}, {}, {}
     vision, heads, thinking, kvq = {}, {}, {}, {}
     templates, signatures, sampling, stages, blocks = {}, [], {}, {}, {}
     tensor: dict = {}
@@ -76,6 +76,8 @@ def build_maps() -> dict:
                 host[mod] = a["host"]
             if a.get("depends_on"):
                 depends[mod] = list(a["depends_on"])
+            if a.get("aliases"):
+                aliases[mod] = list(a["aliases"])
             if a.get("prefill_chunk"):
                 prefill[mod] = a["prefill_chunk"]
             if a.get("kv_quant"):
@@ -105,7 +107,8 @@ def build_maps() -> dict:
                         or {}).items():
             sampling[t] = spec
     return {"arch_for_model_type": arch_for_type, "arch_host": host,
-            "arch_depends_on": depends, "prefill_chunk": prefill,
+            "arch_depends_on": depends, "arch_aliases": aliases,
+            "prefill_chunk": prefill,
             "vision": vision, "heads": heads, "thinking": thinking,
             "kv_quant": kvq, "chat_templates": templates,
             "vision_signatures": signatures,

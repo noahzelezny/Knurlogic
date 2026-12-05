@@ -142,6 +142,7 @@ for the Qwen families (up to 1,048,576 tokens).
 |---|---|---|---|---|
 | Qwen 3.5 / 3.6 | `qwen3_5`, `qwen3_5_moe` | yes | if the model has a head | yes |
 | Qwen 3.8 | `qwen4_exp` | yes | if the model has a head | yes |
+| Qwen4 | `qwen4_moe` | yes | if the model has a head | yes |
 | Gemma 4 | `gemma4`, `gemma4_text` | yes | no | yes |
 | GLM-5 | `glm5_next` | yes | if the model has a head | yes |
 | DeepSeek-V4 | `deepseek_v4` | the Vision-Exp model | if the model has a head (Vision-Exp: DSpark block drafting) | no |

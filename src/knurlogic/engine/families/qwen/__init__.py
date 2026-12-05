@@ -1,6 +1,7 @@
 """Qwen: Qwen3.5 / Qwen3.8 (qwen3_5), the MoE wrapper that is the 397B and
 the 35B-A3B (qwen3_5_moe, subclasses qwen3_5), and Qwen3.8-Flash-Next
-(qwen4_exp). One vision tower for all three; two MTP heads and qwen3_5's
+(qwen4_exp, which also serves Qwen4-35B-A3B's qwen4_moe). One vision
+tower for all three; two MTP heads and qwen3_5's
 DSpark block drafter.
 
   architecture/      the vendored model code (NOTICE).
@@ -125,7 +126,13 @@ MANIFEST = {
         "qwen4_exp": {
             # a tensor split (engine/split/tensor.py) knows this trunk
             "tensor": {},
-            "model_types": ["qwen4_exp_text", "qwen4_exp"],
+            # qwen4_moe (Qwen4-35B-A3B): qwen4_exp released under a new
+            # name, the same numbers (transformers' modeling_qwen4_moe vs
+            # modeling_qwen4_exp). mlx-lm imports mlx_lm.models.<model_type>,
+            # so the alias registers this module under that name too.
+            "model_types": ["qwen4_exp_text", "qwen4_exp",
+                            "qwen4_moe_text", "qwen4_moe"],
+            "aliases": ["qwen4_moe"],
             "prefill_chunk": _QWEN4_EXP_PREFILL,
             "pipeline": {"core": "Qwen4ExpModel",
                          "restage": "knurlogic.engine.families.qwen."
@@ -141,7 +148,7 @@ MANIFEST = {
                          "caches": {"_AttnCache": "knurlogic.engine.families."
                                     "qwen.kvcache:QuantAttnCache"}},
             "head": dict(
-                names=["qwen4_exp"],
+                names=["qwen4_exp", "qwen4_moe"],
                 head="knurlogic.engine.families.qwen.heads.qwen4_exp:Qwen4ExpHead",
                 # the activation INTO the hyper-connection mixer, the last
                 # thing before the final norm + lm_head. Every qwen4_exp
@@ -186,5 +193,6 @@ MANIFEST = {
                                  "visual.", "model.visual.",
                                  "model.language_model.visual.",
                                  "vision_tower."]}},
-    "sampling": {"non_thinking": dict.fromkeys(("qwen3_5", "qwen3_5_moe", "qwen4_exp"), _NON_THINKING)},
+    "sampling": {"non_thinking": dict.fromkeys(
+        ("qwen3_5", "qwen3_5_moe", "qwen4_exp", "qwen4_moe"), _NON_THINKING)},
 }
