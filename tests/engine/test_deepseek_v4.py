@@ -514,8 +514,8 @@ def test_the_latest_reminder_kwarg_is_deepseeks_reminder_before_the_last_user_tu
 
 def test_think_max_is_deepseeks_prefix_and_the_three_modes_are_the_dialect():
     """reasoning_effort max renders the official Think Max prefix (thinking
-    mode only), opening the last user turn rather than the prompt; the
-    dialect offers off / high / max."""
+    mode only), ending the generation prompt's user turn rather than
+    opening the prompt; the dialect offers off / high / max."""
     from deepseek_effort import moved
     h = [{"role": "system", "content": "Be brief."},
          {"role": "user", "content": "hi"}]
@@ -529,6 +529,30 @@ def test_think_max_is_deepseeks_prefix_and_the_three_modes_are_the_dialect():
     name, spec = thinking.detect(TEMPLATE)
     assert name == "deepseek_effort"
     assert [n[1] for n in spec["native"]] == ["off", "high", "max"]
+
+
+def test_each_agent_steps_checkpoint_is_a_prefix_of_the_next_prompt():
+    """DeepSeek-V4's cache cannot be trimmed, so a step resumes only from
+    the conversation checkpoint (its messages rendered without the
+    generation prompt). With the effort text opening the last user turn --
+    always the newest tool results -- it moved every step, and each step
+    of Chuck's PM fell back to the 26k-token system prompt (127-162 s of
+    prefill a step, 2026-12-05). Ending the generation prompt, it is past
+    the checkpoint: the next step's prompt extends it, at any level."""
+    import itertools
+
+    h = agent(rounds=3)[:-1]              # ends on a tool result
+    steps = [i + 1 for i, m in enumerate(h) if m["role"] == "tool"
+             and (i + 1 == len(h) or h[i + 1]["role"] == "assistant")]
+    # Flash's text is "max"'s; Vision-Exp's (dsv4_vision) "high"'s and "max"'s
+    for kw in ({"reasoning_effort": "max"},
+               {"reasoning_effort": "high", "dsv4_vision": True},
+               {"reasoning_effort": "max", "dsv4_vision": True}):
+        for a, b in itertools.pairwise(steps):
+            mine = render(h[:a], gen=False, thinking_mode="thinking", **kw)
+            nxt = render(h[:b], thinking_mode="thinking", **kw)
+            assert nxt.startswith(mine), (kw, a)
+            assert "Reasoning Effort" in nxt[len(mine):]
 
 
 def test_a_tool_results_text_parts_are_joined_as_flashs_encoder_joins_them():

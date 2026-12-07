@@ -83,15 +83,25 @@ message parts are joined; engine/templates is the generic code reading it.
 
 - deviation: DeepSeek's encoders (Flash's and Vision-Exp's render_message)
   write the reasoning-effort text at index 0, before the system prompt.
-  Here it opens the LAST user turn (before the system prompt only when
-  there is no user turn). Every other byte is the encoder's
+  Here it ends the generation prompt's user turn, after a blank line,
+  before `<｜Assistant｜>` (before the system prompt only when there is no
+  user turn). Every other byte is the encoder's
   (tests/engine/test_deepseek_v4.py, test_vision_deepseek.py compare with
   the encoder's prompt, its effort text moved: tests/support/
   deepseek_effort.py).
 - why: a level is about the reply asked for; text changed at index 0
   leaves nothing of the conversation for the prompt cache (a 42k-token
   Vision-Exp conversation whose next turn changed the level: 0 cached,
-  about 5 minutes of prefill).
+  about 5 minutes of prefill). Until 2026-12-06 it opened the LAST user
+  turn: DeepSeek-V4's cache cannot be trimmed, so a step resumes only from
+  its conversation checkpoint, and with the text in the last user turn --
+  in an agent loop, the newest tool results -- that checkpoint held it
+  where the next prompt did not. Every agent step of a clustered
+  Vision-Exp PM fell back to the 26k-token system prompt (127-162 s of
+  prefill a step). Past the checkpoint, the next prompt extends it at any
+  level (test_deepseek_v4.py, the checkpoint-prefix test). This placement
+  is not yet measured for thinking length; the measurements below are of
+  the last-user-turn one.
 - measured (Vision-Exp VQ-3.2bpw, pipeline split over two Macs, 7 problems
   x 2 samples, 2026-10-17): "high" at index 0 thought LESS than no effort
   text (489 vs 1336 thinking characters on average); in the last user

@@ -9,7 +9,8 @@
     add_generation_prompt; a string tool-call argument that is not an
     object renders as {"arguments": ...}; content before tool calls loses
     trailing newlines (the parser's "\n\n" separator); the effort text
-    opens the last user turn, not the prompt. reasoning_effort "max"
+    ends the generation prompt's user turn, not opens the prompt.
+    reasoning_effort "max"
     renders the official Think Max prefix. -#}
 {%- set mode = thinking_mode if thinking_mode is defined and thinking_mode in ['chat', 'thinking'] else ('thinking' if enable_thinking is defined and enable_thinking else 'chat') -%}
 {%- set drop = drop_thinking if drop_thinking is defined else true -%}
@@ -102,10 +103,11 @@
 {#- The effort text (Think Max, the official prefix; Vision-Exp, its
     variant's first line sets dsv4_vision: "high" takes this prefix, "max"
     its own, "low" (the default) none). DeepSeek's encoder writes it at
-    index 0, before the system prompt; here it opens the LAST user turn, so
-    a changed level leaves the conversation before it -- and the prompt
-    cache -- as it was (PROVENANCE.md, "effort"). With no user turn it stays
-    first. -#}
+    index 0, before the system prompt; here it ends the generation prompt's
+    user turn, before <｜Assistant｜>, so it is past the conversation
+    checkpoint (where the messages end) and the next turn's prompt extends
+    that checkpoint whether or not the level changed (PROVENANCE.md,
+    "effort"). With no user turn it stays first. -#}
 {%- set effort = reasoning_effort if reasoning_effort is defined and reasoning_effort else '' -%}
 {%- set effort_text = '' -%}
 {%- if mode == 'thinking' and effort == ('high' if dsv4_vision is defined else 'max') -%}
@@ -121,11 +123,11 @@
 {%- if m.get('tools') -%}{{- '\n\n' + render_tools(m.tools) -}}{%- endif -%}
 {%- if m.get('response_format') -%}{{- '\n\n## Response Format:\n\nYou MUST strictly adhere to the following schema to reply:\n' + (m.response_format | tojson) -}}{%- endif -%}
 {%- elif m.role == 'developer' -%}
-{{- '<｜User｜>' + (effort_text if idx == un.last else '') + m.content -}}
+{{- '<｜User｜>' + m.content -}}
 {%- if m.get('tools') -%}{{- '\n\n' + render_tools(m.tools) -}}{%- endif -%}
 {%- if m.get('response_format') -%}{{- '\n\n## Response Format:\n\nYou MUST strictly adhere to the following schema to reply:\n' + (m.response_format | tojson) -}}{%- endif -%}
 {%- elif m.role == 'user' -%}
-{{- '<｜User｜>' + (effort_text if idx == un.last else '') -}}
+{{- '<｜User｜>' -}}
 {%- set blocks = m.blocks -%}
 {%- set tn = namespace(i=0) -%}
 {%- set trs = blocks | selectattr('type', 'equalto', 'tool_result') | list -%}
@@ -171,6 +173,7 @@
 {#- the transition after this message -#}
 {%- set nxt = msgs[idx + 1].role if idx + 1 < msgs | length else none -%}
 {%- if (nxt is none and add_generation_prompt) or nxt in ['assistant', 'latest_reminder'] -%}
+{%- if nxt is none and un.last >= 0 and effort_text -%}{{- '\n\n' + effort_text | trim -}}{%- endif -%}
 {%- if m.get('task') is not none -%}
 {%- if m.task != 'action' -%}
 {{- tasks[m.task] -}}
