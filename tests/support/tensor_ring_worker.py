@@ -183,7 +183,9 @@ def main(out_path, family="qwen3_5_moe", mode="logits"):
     link = split_link.init("ring")
     if mode == "cache":
         return cache_main(out_path, family, link)
-    ids = [5, 17, 3, 99, 42, 7, 64, 11, 23]
+    # 100 tokens: past the tiny qwen4_exp's indexer budget (32), so its
+    # sparse path runs split too
+    ids = [(7 * i + 5) % 400 for i in range(100)]
     then = [31, 104, 331, 32, 439, 214]
     if family == "deepseek_v4":                 # its vocabulary is 64
         ids, then = [t % 64 for t in ids], [t % 64 for t in then]

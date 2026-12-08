@@ -1,6 +1,7 @@
 """machine/ -- what is true about this box, read rather than assumed.
 
-  artifact.py   what a model directory IS: config, size, VQ, bundled runtime
+  artifact.py   what a model directory IS: config, size, VQ, bundled runtime,
+                where its tokenizer and chat template are read from
   discover.py   every model on this machine, in every tool's store
   loaded.py     what is in memory now, in every runtime
   memory/       this box's memory: the wired limit and `load_budget()` (the

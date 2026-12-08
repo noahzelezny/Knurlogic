@@ -321,9 +321,33 @@ def test_a_client_override_is_reported_by_what_it_renders():
     _serve(_Qwen38Tok())
     kwargs, rep = T.translate({"reasoning_effort": "low"},
                               {"enable_thinking": False})
-    assert kwargs == {"reasoning_effort": "low", "enable_thinking": False}
+    assert kwargs == {"enable_thinking": False}
     assert rep["applied"] == "off" and "won" in rep["note"]
     assert "translation alone gave low" in rep["note"]
+
+
+@pytest.mark.parametrize("default", [None, "high"])
+@pytest.mark.parametrize("body,client", [
+    ({}, {"reasoning_effort": "off"}),            # Qwen4's README's form
+    ({}, {"enable_thinking": False}),
+    ({"reasoning_effort": "low"}, {"enable_thinking": False}),
+])
+def test_qwen4_takes_a_clients_own_off(monkeypatch, default, body, client):
+    """Qwen4's template refuses enable_thinking=True with "off" (which
+    mlx-lm injects into a render without enable_thinking) and
+    enable_thinking=False with a level: a client's own off, alone or
+    against a translated level or the server's default, rendered a 400."""
+    maker = (SUPPORT / "qwen4_template" / "chat_template.jinja").read_text()
+    tok = _MlxLmWrapped(maker)
+    _serve(tok)
+    if default:
+        monkeypatch.setenv(T.DEFAULT_ENV, default)
+    else:
+        monkeypatch.delenv(T.DEFAULT_ENV, raising=False)
+    kwargs, rep = T.translate(body, client)
+    out = tok.apply_chat_template([{"role": "user", "content": "hi"}],
+                                  **kwargs)
+    assert out.endswith("<think></think>") and rep["applied"] == "off"
 
 
 def test_a_template_that_only_mentions_the_controls_is_not_trusted():

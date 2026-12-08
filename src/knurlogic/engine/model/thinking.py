@@ -8,8 +8,9 @@ into the `chat_template_kwargs` the template reads. Which controls a
 template has is its DIALECT, detected from the template text and confirmed
 by rendering (family manifests, "thinking"). Native controls only, never a
 token budget: a level the template cannot express goes to the nearest
-native level AT OR ABOVE it. A client's own `chat_template_kwargs` wins,
-key by key. What was applied is reported in usage.knurlogic.thinking.
+native level AT OR ABOVE it. A client's own `chat_template_kwargs` wins:
+its thinking keys replace the translation's, its other keys add to them.
+What was applied is reported in usage.knurlogic.thinking.
 `auto` is the top level, stopped early by the model's probe
 (engine/probe).
 Design: docs/design/server.md (thinking).
@@ -218,6 +219,19 @@ def thinking_keys(spec: dict) -> set:
     return {k for n in spec["native"] for k in n[2]}
 
 
+def _client_thinking(client: dict, spec: dict) -> dict:
+    """A client's own thinking kwargs, completed: one that names the off
+    level by its native name under a key the off level does not set
+    (Qwen4's README: chat_template_kwargs reasoning_effort="off") gets the
+    off level's kwargs too -- mlx-lm sets enable_thinking=True on a render
+    without it, and the template refuses that with "off"."""
+    off = next((n for n in spec["native"] if n[0] == "none"), None)
+    if off is None or not any(client.get(k) == off[1]
+                              for k in set(client) - set(off[2])):
+        return client
+    return {**off[2], **client}
+
+
 def probe(tokenizer, template: str | None, spec: dict) -> dict:
     """Render once per native level and once bare, through the tokenizer the
     server uses. {verified, default, renders}. Cached per template."""
@@ -305,7 +319,8 @@ def _served_tokenizer():
                 from mlx_lm.utils import load_tokenizer
 
                 from knurlogic.engine import templates
-                tok = load_tokenizer(Path(path))
+                from knurlogic.machine.artifact import tokenizer_dir
+                tok = load_tokenizer(tokenizer_dir(Path(path)))
                 templates.install(tok)
                 _disk_tok.update(path=path, tok=tok)
             except (ImportError, OSError, *TEMPLATE_ERRORS):
@@ -353,8 +368,8 @@ def _report_auto(report: dict, spec: dict | None) -> None:
 def translate(body: dict, client_kwargs: dict | None):
     """A chat request's reasoning level -> (chat_template_kwargs or None,
     report). The request's own chat_template_kwargs win over the
-    translation, and the report says so. ValueError: a level off the
-    ladder, for the caller to refuse with 400."""
+    translation (its thinking keys as a set), and the report says so.
+    ValueError: a level off the ladder, for the caller to refuse with 400."""
     level = requested(body)
     tmpl = _served_template()
     name, spec = detect(tmpl)
@@ -382,8 +397,16 @@ def translate(body: dict, client_kwargs: dict | None):
         report["note"] = ("what the server renders when the "
                           "request is silent")
     client = dict(client_kwargs or {})
-    merged = {**kwargs, **client}
     touched = spec is not None and bool(set(client) & thinking_keys(spec))
+    if touched:
+        # the client's thinking kwargs replace the translation's as a set:
+        # mixed (enable_thinking=False from the client, reasoning_effort
+        # from the level or the server's default) is a pair Qwen4's
+        # template refuses
+        client = _client_thinking(client, spec)
+        kwargs = {k: v for k, v in kwargs.items()
+                  if k not in thinking_keys(spec)}
+    merged = {**kwargs, **client}
     if touched:
         was = report["applied"]
         got = (applied_by_render(tok, spec, merged, p)

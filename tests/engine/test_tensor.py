@@ -385,6 +385,7 @@ def test_a_ring_serves_its_first_model_and_refuses_switching():
         Scheduler(H(), tensor=R(), prompt_cache_bytes=1 << 30)
 
 
+@pytest.mark.xdist_group("fast_synch_rings")
 @pytest.mark.parametrize("family,kv_bits", [("qwen3_5_moe", "bf16"),
                                             ("qwen3_5_moe", "8"),
                                             ("qwen4_exp", "bf16"),
@@ -402,26 +403,13 @@ def test_a_two_rank_split_computes_the_whole_models_logits(tmp_path, family,
     the heads quantizes as it does in the whole cache (up to a last-bit
     difference in the sharded projections that feed it)."""
     import json
-    import os
-    import socket
     import subprocess
     import sys
-    from pathlib import Path
 
-    def free_port():
-        s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        p = s.getsockname()[1]
-        s.close()
-        return p
-    hosts = tmp_path / "hosts.json"
-    hosts.write_text(json.dumps([[f"127.0.0.1:{free_port()}"],
-                                 [f"127.0.0.1:{free_port()}"]]))
-    here = Path(__file__).resolve().parents[1] / "support"
+    from two_ranks import SUPPORT as here
+    from two_ranks import ring_env
     out = tmp_path / "logits.json"
-    env = dict(os.environ, MLX_HOSTFILE=str(hosts), KNURLOGIC_KV_BITS=kv_bits,
-               PYTHONPATH=os.pathsep.join(
-                   [str(here.parents[1] / "src"), str(here), *sys.path]))
+    env = ring_env(tmp_path, as_cluster=True, KNURLOGIC_KV_BITS=kv_bits)
     procs = [subprocess.Popen(
         [sys.executable, str(here / "tensor_ring_worker.py"), str(out),
          family],

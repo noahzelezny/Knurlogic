@@ -190,7 +190,8 @@ on the files before these edits and passes after.
    rounds to bf16 four times (and CPU's bf16 rsqrt in two steps) while
    FLA's kernel, what it runs on CUDA, stays float32; knurlogic's rms_norm
    rounds once. Fed the reference's normalized q/k, knurlogic's
-   recurrence gives its core output bit for bit. Result, bf16 components:
+   recurrence gives its core output bit for bit. (Superseded by edit 14:
+   the reference now keeps q/k in float32 too.) Result, bf16 components:
    norms and MLP/MoE blocks bit for bit (were 1 step off on 36-58% of
    elements), the deltanet 1.17e-2 on outputs up to 1.9 (was 1.95e-2 to
    2.34e-2). Whole trunk in bf16 (no SCALE), rms logit diff to the
@@ -267,3 +268,56 @@ Why: a Qwen cache list could not be left at a prefix of a verify, so a
 rejected draft restored it and ran the committed tokens again: about 21 ms
 of a 47 ms rejected step on the Ornith-35B (M3 Ultra, 2026-11-28 medians),
 on the ~18% of steps that reject.
+
+## Vendored edit 14 (bfloat16, 2026-12-08; qwen3_5.py, qwen4_exp.py)
+
+**Round where the reference rounds, again.** Found by the qwen4_moe
+reference golden (transformers 5.28.0.dev0, the first with
+modeling_qwen4_moe; tests/engine/test_qwen_reference.py), bisected one
+module at a time on the reference's own bf16 inputs:
+- the deltanet's q/k: the reference's torch fallback now casts q/k to
+  float32, l2-normalizes and scales there and feeds them to the scan in
+  float32, as FLA's kernel does; knurlogic rounded the normalized q/k to
+  bf16. `_gdn_pre_plain` now normalizes in float32 and keeps q/k float32
+  into the scan; the scan's output is rounded to v's dtype, as the
+  reference's `core_attn_out.to(initial_dtype)`. The deltanet is now bit
+  for bit (was up to one bf16 step off on ~2/3 of its outputs);
+- qwen4_exp's hyper-connection mix (`GatedResidual`): `mean` over the
+  streams in bf16 rounded inside MLX; torch's bf16 mean accumulates in
+  float32 and rounds once (27% of elements one step off, hc_count 4);
+- qwen4_exp's PLE gate: `(key * query).sum(-1)` likewise (8% off).
+Result, whole trunk in bf16 against the reference's bf16 logits, rms over
+its own bf16-vs-f32 rms: 0.27 / 0.22 / 0.13 / 0.16 (qwen3_5 / _moe /
+qwen4_exp / qwen4_moe), were 0.57 / 0.57 / 0.94 / 1.72; what is left is
+attention (the reference's eager path rounds scores and softmax weights to
+bf16; MLX's fused kernel does not). Float32 is unchanged (the casts are
+no-ops).
+
+## Vendored edit 15 (tensor split, 2026-12-08; qwen4_exp.py)
+
+**The n-gram lookup puts its rows back by a gather, not a scatter.**
+`_ShardedEmbedding.__call__` looked up each touched shard's rows and
+`put_along_axis`-ed them into a zeros buffer, one scatter per shard. A
+tensor split deals the shards between the ranks and sums that buffer
+(engine/split/tensor.Reduce); with MLX_METAL_FAST_SYNCH=1, which every
+cluster rank runs with (cluster/starting.RANK_MLX_ENV), the summed lookup
+changed from run to run. Qwen4-35B-A3B bf16, tensor split across two Macs:
+five identical temperature-0 requests gave five first-token logprobs
+(-0.2344 to -0.1089) and different texts; the pipeline split and
+Qwen3.6/Qwen3.5 tensor splits were bit-identical. Reproduced on one Mac
+with two ranks on 127.0.0.1 (the real weights, first 4 and 20 layers,
+through the batch engine): with the flag, none of 10 repeats gave the
+flag-free answer and they differed from each other (up to 5 in a
+logprob); without it, or with the PLE left out, or its lookup's sum
+left out, or the scatter replaced (by `where`, or by this gather), every
+repeat is the flag-free answer. A scatter fed by device-made indices raced
+the same way, so the host-made indices are not the cause; why MLX's fast
+synch and a scatter interact is not established. Now each shard's rows are
+taken in shard order (one stable argsort on the host, which already reads
+the shard ids) and one `take` with the inverse order puts them in place:
+the same rows bit for bit (whole and split, decode and a 2048-token
+prefill), +0.03 ms a decode step and +0.5 ms a 2048-token chunk on a
+128-shard synthetic table (M3 Ultra). Held by
+tests/engine/test_tensor.py::test_a_two_rank_split_computes_the_whole_models_logits
+and test_prompt_cache_tensor.py's ring, whose ranks now run in
+RANK_MLX_ENV (tests/support/two_ranks.py): both fail on the scatter.

@@ -119,8 +119,10 @@ def fingerprint(path) -> str | None:
     multimodal wrapper) and its tokenizer files' bytes. Two quants of one
     model share it; None when there is no config.json. Cached per path
     until config.json or a tokenizer file changes."""
+    from knurlogic.machine.artifact import tokenizer_dir
     p = Path(path)
-    files = [p / "config.json"] + [p / n for n in TOKENIZER]
+    tok = tokenizer_dir(p)
+    files = [p / "config.json"] + [tok / n for n in TOKENIZER]
     try:
         stamp = tuple((f.name, f.stat().st_size, f.stat().st_mtime_ns)
                       for f in files if f.is_file())

@@ -196,26 +196,13 @@ def test_bounds_of_puts_the_first_layers_on_the_last_rank():
 
 def _ring(tmp_path, *args, timeout=180):
     import json
-    import os
-    import socket
     import subprocess
     import sys
-    from pathlib import Path
 
-    def free_port():
-        s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        p = s.getsockname()[1]
-        s.close()
-        return p
-    hosts = tmp_path / "hosts.json"
-    hosts.write_text(json.dumps([[f"127.0.0.1:{free_port()}"],
-                                 [f"127.0.0.1:{free_port()}"]]))
-    here = Path(__file__).resolve().parents[1] / "support"
+    from two_ranks import SUPPORT as here
+    from two_ranks import ring_env
     out = tmp_path / "out.json"
-    env = dict(os.environ, MLX_HOSTFILE=str(hosts),
-               PYTHONPATH=os.pathsep.join(
-                   [str(here.parents[1] / "src"), str(here)] + sys.path))
+    env = ring_env(tmp_path)
     env.pop("KNURLOGIC_MTP_BATCH_MAX_ROWS", None)
     procs = [subprocess.Popen(
         [sys.executable, str(here / "pipeline_ring_worker.py"), args[0],

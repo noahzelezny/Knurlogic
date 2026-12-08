@@ -1,13 +1,15 @@
 """The Qwen reference golden: what Qwen's own reference code (HF
-transformers' modeling_qwen3_5 / modeling_qwen3_5_moe / modeling_qwen4_exp,
-transformers 5.16.1) computes for a tiny random text model, so
+transformers' modeling_qwen3_5 / modeling_qwen3_5_moe / modeling_qwen4_exp /
+modeling_qwen4_moe; meta["build"] names the transformers) computes for a
+tiny random text model, so
 tests/engine/test_qwen_reference.py can hold knurlogic's vendored trunks to
 it on the same weights.
 
     $TORCH_PYTHON tests/support/goldens/build_qwen_reference.py
 
-($TORCH_PYTHON: an interpreter with torch and transformers >= 5.16 -- the
-first with qwen4_exp.) Writes qwen_reference.npz: per family, the config,
+($TORCH_PYTHON: an interpreter with torch and a transformers with
+qwen4_moe -- 5.26.0.dev0 wrote Qwen4-35B-A3B's config.json; at the time,
+the GitHub main branch.) Writes qwen_reference.npz: per family, the config,
 the logits of a prefill and of each teacher-forced decode step through
 the reference's DynamicCache, float32 on the CPU, eager attention.
 
@@ -19,10 +21,10 @@ What the tiny configs make run (each is a path the real models take):
 - the deltanet's q/k l2norm near zero: layer 0's in_proj_qkv is scaled by
   SCALE, so sum(q^2) is ~1e-4 and the l2norm's eps (1e-6 on the SUM,
   FLA's) is visible in the logits;
-- qwen4_exp's QSA sparse path (indexer_budget 8 < the 21-token prefill) and
-  its block rope (4 index heads: with 2, a relu-zero tie between blocks
-  made the reference's top-k pick arbitrary at one row); its PLE n-gram
-  hash with an EOS inside the prompt (the
+- qwen4_exp's and qwen4_moe's QSA sparse path (indexer_budget 8 < the
+  21-token prefill) and its block rope (4 index heads: with 2, a
+  relu-zero tie between blocks made the reference's top-k pick arbitrary
+  at one row); its PLE n-gram hash with an EOS inside the prompt (the
   segment reset); `seed` left out of the config, as every released
   config.json does, so the hash multipliers are the config default's;
 - partial rotary with interleaved MRoPE sections (text positions).
@@ -45,7 +47,7 @@ import numpy as np
 HERE = Path(__file__).parent
 OUT = HERE / "qwen_reference.npz"
 
-FAMILIES = ("qwen3_5", "qwen3_5_moe", "qwen4_exp")
+FAMILIES = ("qwen3_5", "qwen3_5_moe", "qwen4_exp", "qwen4_moe")
 EOS = 2
 #: a 21-token prefill with an EOS inside it, then 4 teacher-forced steps
 PROMPT = [5, 17, 42, 9, 33, 60, 11, 48, 27, EOS, 7, 55, 21, 36, 4, 13, 29,
@@ -89,7 +91,53 @@ CONFIGS = {
                       make_ngram_vocab_size_divisible_by=8,
                       split_ngram_parts=4, ple_embed_dim=32,
                       ple_layer_ids=[2], ple_conv_kernel_size=4),
+    # Qwen4-35B-A3B's released text_config, every structural key kept and
+    # the widths scaled down: its own layer-type names ("full_attention",
+    # read as indexed_attention), hc_count 4, indexer_compress_ratio 4,
+    # partial_rotary_factor 0.25 with 8 rotary pairs ([3, 3, 2] for its
+    # [11, 11, 10]), the PLE n-gram fields, and its MTP keys (the
+    # reference's ForCausalLM drops the mtp.* weights, so they are config
+    # only here)
+    "qwen4_moe": dict(_COMMON, model_type="qwen4_moe_text",
+                      head_dim=64, layer_types=["linear_attention"] * 3
+                      + ["full_attention"],
+                      full_attention_interval=4,
+                      num_experts=8, num_experts_per_tok=2,
+                      moe_intermediate_size=16,
+                      shared_expert_intermediate_size=16,
+                      output_gate_type="sigmoid", hc_count=4, hc_lowrank=8,
+                      indexer_n_heads=4, indexer_kv_heads=1,
+                      indexer_head_dim=32, indexer_budget=8,
+                      indexer_compress_ratio=4, ngram_size=3,
+                      heads_per_ngram=2, ngram_vocab_size_base=50,
+                      make_ngram_vocab_size_divisible_by=8,
+                      split_ngram_parts=4, ple_embed_dim=32,
+                      ple_layer_ids=[2], ple_conv_kernel_size=4,
+                      mtp_num_hidden_layers=1,
+                      mtp={"hybrid": True, "layer_types": ["full_attention"],
+                           "mtp_use_hidden_state_from_layer": None,
+                           "num_hidden_layers": 1, "rope_theta": 10000.0},
+                      mtp_use_dedicated_embeddings=False,
+                      rope_parameters={**_COMMON["rope_parameters"],
+                                       "partial_rotary_factor": 0.25}),
 }
+
+
+#: family -> (transformers.models module, class-name prefix)
+HF = {"qwen3_5": ("qwen3_5", "Qwen3_5"),
+      "qwen3_5_moe": ("qwen3_5_moe", "Qwen3_5Moe"),
+      "qwen4_exp": ("qwen4_exp", "Qwen4Exp"),
+      "qwen4_moe": ("qwen4_moe", "Qwen4Moe")}
+
+
+def hf_class(family: str, name: str):
+    """The reference's class `<prefix><name>` for a family, from its
+    configuration_ module (names ending in Config) or modeling_ module."""
+    import importlib
+    mod, prefix = HF[family]
+    kind = "configuration" if name.endswith("Config") else "modeling"
+    m = importlib.import_module(f"transformers.models.{mod}.{kind}_{mod}")
+    return getattr(m, prefix + name)
 
 
 def _drop(cfg: dict, *keys, rope=()) -> dict:
@@ -150,6 +198,8 @@ VISION = dict(depth=2, hidden_size=32, intermediate_size=64, num_heads=4,
               temporal_patch_size=2, out_hidden_size=16,
               num_position_embeddings=16, hidden_act="gelu_pytorch_tanh")
 VISION_GRID = [1, 6, 8]
+#: the families whose vision tower and rope_index are held
+VISION_FAMILIES = ("qwen3_5", "qwen4_exp", "qwen4_moe")
 #: the released preprocessor_config.json's kwargs (Qwen3.5 / 3.6 / Flash-Next)
 PROC = dict(patch_size=16, temporal_patch_size=2, merge_size=2,
             image_mean=[.5] * 3, image_std=[.5] * 3,
@@ -250,18 +300,12 @@ def _vision_reference(arrays: dict, meta: dict):
     from transformers.models.qwen2_vl.image_processing_pil_qwen2_vl import (
         Qwen2VLImageProcessorPil,
     )
-    from transformers.models.qwen3_5 import configuration_qwen3_5 as c35
-    from transformers.models.qwen3_5 import modeling_qwen3_5 as m35
-    from transformers.models.qwen4_exp import configuration_qwen4_exp as c4
-    from transformers.models.qwen4_exp import modeling_qwen4_exp as m4
     px, img = vision_inputs()
     meta["vision/config"] = VISION
-    for fam, cfg_cls, cls in (
-            ("qwen3_5", c35.Qwen3_5VisionConfig, m35.Qwen3_5VisionModel),
-            ("qwen4_exp", c4.Qwen4ExpVisionConfig, m4.Qwen4ExpVisionModel)):
-        cfg = cfg_cls(**VISION)
+    for fam in VISION_FAMILIES:
+        cfg = hf_class(fam, "VisionConfig")(**VISION)
         cfg._attn_implementation = "eager"
-        tower = cls(cfg).float().eval()
+        tower = hf_class(fam, "VisionModel")(cfg).float().eval()
         shapes = {k: tuple(v.shape) for k, v in tower.state_dict().items()}
         w = vision_weights(shapes)
         tower.load_state_dict({k: torch.from_numpy(v) for k, v in w.items()})
@@ -289,18 +333,14 @@ def _vision_reference(arrays: dict, meta: dict):
         except Exception as e:  # no torchvision: the PIL backend only
             print("torchvision image processor unavailable:", e)
     # get_rope_index on a two-image prompt, both families
-    tc = {k: v for k, v in CONFIGS["qwen3_5"].items() if k != "model_type"}
-    tc4 = {k: v for k, v in CONFIGS["qwen4_exp"].items()
-           if k != "model_type"}
     types = [1 if t == IMG else 0 for t in ROPE_IDS]
-    for fam, cfg_cls, cls, t in (
-            ("qwen3_5", c35.Qwen3_5Config, m35.Qwen3_5Model, tc),
-            ("qwen4_exp", c4.Qwen4ExpConfig, m4.Qwen4ExpModel, tc4)):
-        cfg = cfg_cls(text_config=t, vision_config=VISION,
+    for fam in VISION_FAMILIES:
+        t = {k: v for k, v in CONFIGS[fam].items() if k != "model_type"}
+        cfg = hf_class(fam, "Config")(text_config=t, vision_config=VISION,
                       image_token_id=IMG, vision_start_token_id=VS,
                       vision_end_token_id=VE)
         cfg._attn_implementation = "eager"
-        model = cls(cfg).eval()
+        model = hf_class(fam, "Model")(cfg).eval()
         pos, delta = model.get_rope_index(
             torch.tensor([ROPE_IDS]), torch.tensor([types]),
             image_grid_thw=torch.tensor(ROPE_GRIDS))
@@ -315,13 +355,19 @@ def _vision_reference(arrays: dict, meta: dict):
 COMPONENT_DT_BIAS = 6.0
 #: (module path under model.layers, input width); the zero-centred norms
 #: (`1 + weight` in float32 in the reference) are qwen3_5's input norm and
-#: qwen4_exp's grouped hyper-connection norm and q_norm
+#: qwen4's grouped hyper-connection norm and q_norm; a hyper-connection's
+#: own output is its mixed input (the streams' mean)
 _C35 = (("0.linear_attn", 32), ("0.input_layernorm", 32), ("0.mlp", 32))
 COMPONENTS = {
     "qwen3_5": _C35, "qwen3_5_moe": _C35,
     "qwen4_exp": (("0.linear_attn", 32), ("0.mlp", 32),
                   ("0.attn_hyper_connection.hc_norm", 64),
+                  ("0.attn_hyper_connection", 64),
                   ("3.self_attn.q_norm", 32)),
+    "qwen4_moe": (("0.linear_attn", 32), ("0.mlp", 32),
+                  ("0.attn_hyper_connection.hc_norm", 128),
+                  ("0.attn_hyper_connection", 128),
+                  ("3.self_attn.q_norm", 64)),
 }
 
 
@@ -344,17 +390,8 @@ def _components(family: str) -> dict:
     each on component_input."""
     import torch
     torch.set_grad_enabled(False)
-    from transformers.models.qwen3_5 import configuration_qwen3_5 as c35
-    from transformers.models.qwen3_5 import modeling_qwen3_5 as m35
-    from transformers.models.qwen3_5_moe import configuration_qwen3_5_moe as c35m
-    from transformers.models.qwen3_5_moe import modeling_qwen3_5_moe as m35m
-    from transformers.models.qwen4_exp import configuration_qwen4_exp as c4
-    from transformers.models.qwen4_exp import modeling_qwen4_exp as m4
-    cls = {"qwen3_5": (c35.Qwen3_5TextConfig, m35.Qwen3_5ForCausalLM),
-           "qwen3_5_moe": (c35m.Qwen3_5MoeTextConfig,
-                           m35m.Qwen3_5MoeForCausalLM),
-           "qwen4_exp": (c4.Qwen4ExpTextConfig, m4.Qwen4ExpForCausalLM)}
-    cfg_cls, model_cls = cls[family]
+    cfg_cls = hf_class(family, "TextConfig")
+    model_cls = hf_class(family, "ForCausalLM")
     config = cfg_cls(**{k: v for k, v in CONFIGS[family].items()
                         if k != "model_type"})
     config._attn_implementation = "eager"
@@ -387,17 +424,8 @@ def bf16_weights_of(shapes: dict) -> dict:
 def _reference(family: str, cfg: dict = None, dtype: str = "float32",
                bf16_weights: bool = False):
     import torch
-    from transformers.models.qwen3_5 import configuration_qwen3_5 as c35
-    from transformers.models.qwen3_5 import modeling_qwen3_5 as m35
-    from transformers.models.qwen3_5_moe import configuration_qwen3_5_moe as c35m
-    from transformers.models.qwen3_5_moe import modeling_qwen3_5_moe as m35m
-    from transformers.models.qwen4_exp import configuration_qwen4_exp as c4
-    from transformers.models.qwen4_exp import modeling_qwen4_exp as m4
-    cls = {"qwen3_5": (c35.Qwen3_5TextConfig, m35.Qwen3_5ForCausalLM),
-           "qwen3_5_moe": (c35m.Qwen3_5MoeTextConfig,
-                           m35m.Qwen3_5MoeForCausalLM),
-           "qwen4_exp": (c4.Qwen4ExpTextConfig, m4.Qwen4ExpForCausalLM)}
-    cfg_cls, model_cls = cls[family]
+    cfg_cls = hf_class(family, "TextConfig")
+    model_cls = hf_class(family, "ForCausalLM")
     cfg = CONFIGS[family] if cfg is None else cfg
     cfg = {k: v for k, v in cfg.items() if k != "model_type"}
     config = cfg_cls(**cfg)

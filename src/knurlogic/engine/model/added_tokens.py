@@ -1,10 +1,10 @@
-"""An artifact's added (special) tokens, read off its tokenizer files.
-Stdlib only, so the page and the prompt cache's fingerprint read them
-without a tokenizer."""
+"""An artifact's added (special) tokens, read off its tokenizer files
+(machine.artifact.tokenizer_dir: its maker's compatible tokenizer where its
+own is custom code). Stdlib only, so the page and the prompt cache's
+fingerprint read them without a tokenizer."""
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 
 def listed(tokenizer_json: dict) -> list:
@@ -18,7 +18,8 @@ def added_tokens(model_path) -> dict:
     """{id: (content, special)} of the artifact's added tokens, from
     tokenizer_config.json `added_tokens_decoder` and tokenizer.json
     `added_tokens` (tokenizer.json wins where both name an id)."""
-    p = Path(str(model_path))
+    from knurlogic.machine.artifact import tokenizer_dir
+    p = tokenizer_dir(model_path)
     out: dict = {}
     tc = p / "tokenizer_config.json"
     if tc.is_file():

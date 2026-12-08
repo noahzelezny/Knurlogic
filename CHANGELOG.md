@@ -34,7 +34,22 @@
 
 ### Models
 
-- Qwen4 (`qwen4_moe`, Qwen4-35B-A3B) loads through the Qwen 3.8 (`qwen4_exp`) code: the same architecture under a new name. Not yet checked against the real weights.
+- Qwen4 (`qwen4_moe`, Qwen4-35B-A3B) loads through the Qwen 3.8
+  (`qwen4_exp`) code: the same architecture under a new name. Checked
+  against the real weights: the maker's chat encoder byte for byte, tool
+  calls, every thinking level, images, and a bf16 reference golden.
+- Qwen4's bf16 release loads: its tokenizer runs the maker's own code,
+  which transformers refuses, so the maker's `tokenizer-compat/` (a plain
+  tokenizer and Jinja template) is read instead.
+- Qwen 3.5 to 3.8 and Qwen4, bf16: the delta-net's q/k, the stream mean and
+  the PLE gate's sum are kept in float32 as the reference does (bf16 error
+  against it down to 0.16 of its spread).
+- Qwen 3.8 and Qwen4, tensor split: the same request at temperature 0 gave
+  a different answer each time (the n-gram lookup summed differently run
+  to run under the ranks' fast GPU sync). It is now the same every time.
+- A client's own thinking kwargs replace the server's as a set:
+  `reasoning_effort="off"` in `chat_template_kwargs` (Qwen4's README) is
+  refused no longer.
 
 ### Transcription
 

@@ -114,6 +114,7 @@ def load_unlocked(path: str, executes_artifact_code: bool = False,
     from mlx_lm.utils import load_tokenizer
 
     from knurlogic.engine import templates
+    from knurlogic.machine.artifact import tokenizer_dir
 
     from . import state
     from .load_model import load_model
@@ -132,7 +133,7 @@ def load_unlocked(path: str, executes_artifact_code: bool = False,
     cfg = {**(overlay or {}), **(model_config or {})} or None
     model, config = load_model(p, lazy, model_config=cfg,
                                trust_remote_code=executes_artifact_code)
-    tok = load_tokenizer(p, None,
+    tok = load_tokenizer(tokenizer_dir(p), None,
                          eos_token_ids=config.get("eos_token_id", None))
     templates.install(tok)
     return model, tok

@@ -100,14 +100,18 @@ def bell_address(spec: dict) -> str:
     return f"{host}:{int(port) + BELL_OFFSET}:{nonce}:{world}"
 
 
+#: the mlx environment every rank runs in (the two-rank tests run theirs in
+#: it too). MLX_METAL_FAST_SYNCH: the GPU hands each collective to the CPU
+#: (and takes it back) by a spinning shared event, not a command-buffer
+#: completion. Measured M4 + M3 Ultra over Thunderbolt, 35B-A3B VQ split
+#: two ways, one decode step (80 all_sums): jaccl 71 -> 18.5 ms, ring
+#: 94 -> 25 ms. exo sets it for every runner.
+RANK_MLX_ENV = {"MLX_METAL_FAST_SYNCH": "1"}
+
+
 def rank_env(spec: dict, files: dict, selfheal: bool) -> dict:
-    # MLX_METAL_FAST_SYNCH: the GPU hands each collective to the CPU (and
-    # takes it back) by a spinning shared event, not a command-buffer
-    # completion. Measured M4 + M3 Ultra over Thunderbolt, 35B-A3B VQ split
-    # two ways, one decode step (80 all_sums): jaccl 71 -> 18.5 ms, ring
-    # 94 -> 25 ms. exo sets it for every runner.
     env = {"PYTHONUNBUFFERED": "1", "MLX_RANK": str(spec["rank"]),
-           "MLX_METAL_FAST_SYNCH": "1"}
+           **RANK_MLX_ENV}
     bell = bell_address(spec)
     if bell:
         env["KNURLOGIC_BELL"] = bell

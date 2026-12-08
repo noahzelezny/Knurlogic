@@ -67,25 +67,12 @@ def test_the_switch(monkeypatch, value, q35, q4):
 
 
 def _two_ranks(tmp_path, worker, args, gdn):
-    import os
-    import socket
     import subprocess
     import sys
-    from pathlib import Path
 
-    def free_port():
-        s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        p = s.getsockname()[1]
-        s.close()
-        return p
-    hosts = tmp_path / f"hosts-{gdn}.json"
-    hosts.write_text(json.dumps([[f"127.0.0.1:{free_port()}"],
-                                 [f"127.0.0.1:{free_port()}"]]))
-    here = Path(__file__).resolve().parents[1] / "support"
-    env = dict(os.environ, MLX_HOSTFILE=str(hosts), KNURLOGIC_GDN_COMPILE=gdn,
-               PYTHONPATH=os.pathsep.join(
-                   [str(here.parents[1] / "src"), str(here)] + sys.path))
+    from two_ranks import SUPPORT as here
+    from two_ranks import ring_env
+    env = ring_env(tmp_path, f"hosts-{gdn}.json", KNURLOGIC_GDN_COMPILE=gdn)
     env.pop("KNURLOGIC_MTP_BATCH_MAX_ROWS", None)
     env.pop("KNURLOGIC_KV_BITS", None)
     procs = [subprocess.Popen(

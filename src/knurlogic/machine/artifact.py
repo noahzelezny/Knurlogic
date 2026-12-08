@@ -14,6 +14,28 @@ from pathlib import Path
 from knurlogic.machine.processes import PROC_ERRORS
 from knurlogic.machine.units import GIB, MIB
 
+#: where a maker that ships its tokenizer as custom code (Qwen4: tiktoken,
+#: `auto_map` -> tokenization_qwen4.py) puts its Jinja-template one "for
+#: ecosystems that still rely on Jinja chat templates" (README-tokenizer.md)
+COMPAT_TOKENIZER = "tokenizer-compat"
+
+
+def tokenizer_dir(path) -> Path:
+    """The folder `path`'s tokenizer and chat template are read from:
+    `path`, or its maker's compatible tokenizer when its own needs the
+    maker's code run -- which transformers refuses without
+    trust_remote_code (Qwen4-35B's bf16 release failed to load,
+    2026-12-08)."""
+    p = Path(path)
+    compat = p / COMPAT_TOKENIZER
+    try:
+        cfg = json.loads((p / "tokenizer_config.json").read_text())
+    except (OSError, ValueError):
+        return p
+    custom = isinstance(cfg, dict) and "AutoTokenizer" in (
+        cfg.get("auto_map") or {})
+    return compat if custom and (compat / "tokenizer.json").is_file() else p
+
 
 def chat_template_at(path) -> str:
     """The chat template text of the artifact at `path`, "" when it has none.
@@ -23,7 +45,7 @@ def chat_template_at(path) -> str:
     Reading only one of the two answers "no template" for half the
     artifacts on this machine.
     """
-    p = Path(path)
+    p = tokenizer_dir(path)
     f = p / "chat_template.jinja"
     if f.is_file():
         try:

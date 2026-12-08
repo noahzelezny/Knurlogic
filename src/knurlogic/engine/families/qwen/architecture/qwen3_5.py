@@ -72,8 +72,10 @@ def _gdn_pre_plain(conv_input, conv_w, n_k, dk, n_v, dv):
     # (1e-6) to sum(x^2); rms_norm adds it to mean(x^2), so scale it
     # by 1/dk (mlx-lm's own normalize_qk does the same).
     l2_eps = 1e-6 * inv_scale**2
-    q = (inv_scale**2) * mx.fast.rms_norm(q, None, l2_eps)
-    k = inv_scale * mx.fast.rms_norm(k, None, l2_eps)
+    # knurlogic vendored edit 14: q/k normalized and kept in float32 into
+    # the scan, as the reference (transformers >= 5.26) and FLA do
+    q = (inv_scale**2) * mx.fast.rms_norm(q.astype(mx.float32), None, l2_eps)
+    k = inv_scale * mx.fast.rms_norm(k.astype(mx.float32), None, l2_eps)
     return q, k, v
 
 
@@ -525,7 +527,7 @@ class GatedDeltaNet(nn.Module):
             else:
                 cache[0] = mx.contiguous(conv_input[:, -n_keep:, :])
         # knurlogic vendored edit 9: conv + silu + split + q/k norm, compiled
-        # (edits 1 and 8 inside _gdn_pre_plain)
+        # (edits 1, 8 and 14 inside _gdn_pre_plain)
         q, k, v = _gdn_pre(conv_input, self.conv1d.weight, self.num_k_heads,
                            self.head_k_dim, self.num_v_heads, self.head_v_dim)
         state = cache[1] if cache else None
@@ -561,6 +563,7 @@ class GatedDeltaNet(nn.Module):
             cache[1] = state
             cache.advance(S)
 
+        out = out.astype(v.dtype)  # knurlogic vendored edit 14 (float32 q/k)
         out = _gdn_norm(self.norm, out, z)  # knurlogic vendored edit 9
         out = self.out_proj(out.reshape(B, S, -1))
 

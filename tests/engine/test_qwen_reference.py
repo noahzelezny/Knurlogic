@@ -1,7 +1,8 @@
 """knurlogic's vendored Qwen trunks compute what Qwen's reference computes.
 
 tests/support/goldens/qwen_reference.npz holds the logits of HF
-transformers' own Qwen3.5 / Qwen3.5-MoE / Qwen4-Exp text models (float32,
+transformers' own Qwen3.5 / Qwen3.5-MoE / Qwen4-Exp / Qwen4 (qwen4_moe) text
+models (float32,
 CPU, eager) on a tiny random config, for a 21-token prefill and 4 decode
 steps through the reference cache (build_qwen_reference.py says what the
 config makes run). Here the same weights, re-made from numpy by name, go
@@ -40,7 +41,9 @@ def _golden():
 
 def _model(family, meta, key=None, dtype=mx.float32, init=G.init_weights):
     from knurlogic.engine import register
-    register.register(family, override=True)
+    from knurlogic.engine.arch import ARCH_FOR_MODEL_TYPE
+    # as serving does: qwen4_moe resolves through its host's alias
+    register.register(ARCH_FOR_MODEL_TYPE[family], override=True)
     arch = importlib.import_module(f"mlx_lm.models.{family}")
     key = key or family
     cfg = dict(meta[f"{key}/config"])
@@ -51,7 +54,7 @@ def _model(family, meta, key=None, dtype=mx.float32, init=G.init_weights):
     w = init({k: tuple(v) for k, v in meta[f"{key}/shapes"].items()})
     if dtype == mx.bfloat16:
         w = {k: G.bf16(v) for k, v in w.items()}
-    if family == "qwen4_exp":
+    if family in ("qwen4_exp", "qwen4_moe"):
         w = _shard_ngram(w, cfg)
     w = model.sanitize({k: mx.array(v).astype(dtype) for k, v in w.items()})
     have = set(dict(__import__("mlx.utils").utils.tree_flatten(
@@ -184,17 +187,19 @@ def test_qwen4_exp_without_ple_layer_ids_has_no_ple_layer():
 # --- bfloat16 ----------------------------------------------------------------
 
 #: bfloat16 on both sides, the same bf16-rounded weights. They cannot agree
-#: bit for bit: the deltanet's q/k l2norm rounds differently (see
-#: PROVENANCE.md, edit 8), as do attention's softmax and every matmul's
-#: accumulation order, and a 4-layer model carries each bf16 step on. The
-#: yardstick is what bf16 arithmetic alone does to the reference: its bf16
-#: logits against its own float32 logits on the same weights (`noise`).
-#: knurlogic's bf16 logits must sit closer to the reference's bf16 logits
-#: than BF16_FRACTION of that, in RMS over all 25 x 64 logits (the max is
-#: one row's top-k tie or so, too noisy to hold), and under the noise's
-#: max. Measured 2026-10-03: 0.41-0.45 of the noise after edit 8,
-#: 1.32-1.38 before it.
-BF16_FRACTION = 0.6
+#: bit for bit: attention's softmax (the reference's eager path rounds the
+#: scores and the weights to bf16; MLX's fused kernel does not) and every
+#: matmul's accumulation order differ, and a 4-layer model carries each
+#: bf16 step on. The yardstick is what bf16 arithmetic alone does to the
+#: reference: its bf16 logits against its own float32 logits on the same
+#: weights (`noise`). knurlogic's bf16 logits must sit closer to the
+#: reference's bf16 logits than BF16_FRACTION of that, in RMS over all
+#: 25 x 64 logits (the max is one row's top-k tie or so, too noisy to
+#: hold), and under the noise's max. Measured 2026-12-08 against
+#: transformers 5.28.0.dev0 (see PROVENANCE.md, edit 14): 0.27 / 0.22 /
+#: 0.13 / 0.16 (qwen3_5 / _moe / qwen4_exp / qwen4_moe); 0.57 / 0.57 /
+#: 0.94 / 1.72 before edit 14.
+BF16_FRACTION = 0.35
 
 
 def _rms(d):
@@ -218,18 +223,12 @@ def test_the_trunk_in_bfloat16_computes_the_reference_bfloat16_logits(family):
         f"bf16-vs-f32 max {float(np.abs(noise).max()):.3e}")
 
 
-#: one module, same bf16 weights and input on both sides. The norms and the
-#: MLP / MoE block (router, experts, shared expert) must round exactly as
-#: the reference. The deltanet differs only in its q/k l2norm: the
-#: reference's torch fallback rounds it to bf16 four times (sum of squares,
-#: + eps, sqrt then 1/x: CPU's bf16 rsqrt is two steps), knurlogic's
-#: rms_norm once in float32 (FLA's kernel, what the reference runs on CUDA,
-#: keeps it in float32); fed the reference's own normalized q/k, knurlogic's
-#: recurrence gives its core output bit for bit. That leaves 1.17e-2 on
-#: outputs up to 1.9 (under one bf16 step there, 2^-6 = 1.56e-2); before
-#: vendored edit 8 (bf16 a + dt_bias, beta and the conv's silu rounded
-#: inside MLX's kernels) it was 1.95e-2 to 2.34e-2.
-COMPONENT_TOL = {"linear_attn": 1.5e-2}
+#: one module, same bf16 weights and input on both sides, rounded exactly
+#: as the reference: the norms, the MLP / MoE block (router, experts,
+#: shared expert), qwen4's hyper-connection and the deltanet (since edit 14
+#: its q/k stay float32 into the scan, as the reference's and FLA's do; it
+#: was up to one bf16 step off before, 1.17e-2 to 1.56e-2 on outputs up
+#: to 1.9).
 
 
 @pytest.mark.parametrize("family,path", [
@@ -245,20 +244,17 @@ def test_a_bfloat16_component_rounds_as_the_reference(family, path):
     width = dict(G.COMPONENTS[family])[path]
     x = mx.array(G.component_input(width)).astype(mx.bfloat16)
     y = mod(x) if "linear_attn" not in path else mod(x, None, None)
+    y = y[0] if isinstance(y, tuple) else y   # a hyper-connection's mix
     got = np.array(y.astype(mx.float32))
     ref = z[f"{family}/bf16/{path}"]
-    kind = path.split(".")[-1]
     diff = float(np.abs(got - ref).max())
-    if kind in COMPONENT_TOL:
-        assert diff < COMPONENT_TOL[kind], f"{family} {path}: {diff:.3e}"
-    else:   # a norm: the reference's rounding, bit for bit
-        assert np.array_equal(got, ref), \
-            f"{family} {path}: {(got != ref).mean():.0%} differ, max {diff:.3e}"
+    assert np.array_equal(got, ref), \
+        f"{family} {path}: {(got != ref).mean():.0%} differ, max {diff:.3e}"
 
 
 # --- vision: tower, image processor, rope_index ------------------------------
 
-@pytest.mark.parametrize("family", ["qwen3_5", "qwen4_exp"])
+@pytest.mark.parametrize("family", G.VISION_FAMILIES)
 def test_the_vision_tower_computes_the_reference_features(family):
     from knurlogic.engine.families.qwen.vision.vision import VisionConfig, VisionModel
     z, meta = _golden()
@@ -303,7 +299,7 @@ def test_the_image_processor_computes_the_reference_pixels(tag):
         assert float(np.abs(pv - tv).max()) <= 2 / 255 + 1e-6
 
 
-@pytest.mark.parametrize("family", ["qwen3_5", "qwen4_exp"])
+@pytest.mark.parametrize("family", G.VISION_FAMILIES)
 def test_rope_index_gives_the_reference_positions_on_two_images(family):
     from knurlogic.engine.families.qwen.vision.rope_index import rope_index
     z, _ = _golden()

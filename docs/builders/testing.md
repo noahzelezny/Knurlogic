@@ -35,11 +35,13 @@ name.
 | `cluster_fake_page.py` | one such page: the real handler and cluster routes |
 | `cluster_fake_rank.py` | what a page spawns in place of `knurlogic serve --rank r`: writes the real progress marker; rank 0 serves chat through the real scheduler's submit and abort. No model |
 | `tensor_ring_worker.py`, `pipeline_ring_worker.py` | one rank of a two-process ring over a tiny model; rank 0 also runs the unsplit model and writes both logits |
+| `two_ranks.py` | `ring_env`: a two-rank ring's environment on 127.0.0.1, with the mlx environment a cluster rank runs in |
 | `fixtures_vision.py` | the shared tiny-vision builder (`tiny_config`); per family in `fixtures_vision_<family>.py` |
 | `fixtures_thunderbolt.py` | captured outputs from two Macs joined by Thunderbolt, for `cluster/links` |
 | `procs.py` | `Owned`: every process a test starts is killed and waited on |
 | `goldens/` | builders for golden outputs (`build_deepseek_v4.py`, `build_gemma4.py`, ...) |
 | `artifacts/`, `fixtures_deepseek_v4*/`, `glm5_template/` | small artifact stand-ins |
+| `fixtures_qwen4/` | Qwen4's own chat encoder (Apache-2.0), the reference for `test_qwen4_chat.py` |
 
 ## What `tests/conftest.py` guarantees
 

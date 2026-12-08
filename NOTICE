@@ -49,6 +49,13 @@ DeepSeek-V4 chat encoding
   (a Jinja port) and
   tests/fixtures_deepseek_v4/ (the encoder and its golden outputs).
 
+Qwen4 chat encoding
+(https://huggingface.co/Qwen/Qwen4-35B-A3B)
+  Apache License 2.0, Copyright 2026 Alibaba Cloud
+  tests/support/fixtures_qwen4/ (the maker's encoder, unchanged, with its
+  LICENSE): the reference tests/engine/test_qwen4_chat.py holds the served
+  template to.
+
 vqlab (https://github.com/noahzelezny/VQLab)
   Apache License 2.0, Copyright 2026 Noah Zelezny
   src/knurlogic/engine/families/glm5/heads/glm5.py and the snapshot caches

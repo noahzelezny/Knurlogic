@@ -74,8 +74,10 @@ def _gdn_pre_plain(conv_input, conv_w, n_k, dk, n_v, dv):
     # (1e-6) to sum(x^2); rms_norm adds it to mean(x^2), so scale it
     # by 1/dk (mlx-lm's own normalize_qk does the same).
     l2_eps = 1e-6 * inv_scale**2
-    q = (inv_scale**2) * mx.fast.rms_norm(q, None, l2_eps)
-    k = inv_scale * mx.fast.rms_norm(k, None, l2_eps)
+    # knurlogic vendored edit 14: q/k normalized and kept in float32 into
+    # the scan, as the reference (transformers >= 5.26) and FLA do
+    q = (inv_scale**2) * mx.fast.rms_norm(q.astype(mx.float32), None, l2_eps)
+    k = inv_scale * mx.fast.rms_norm(k.astype(mx.float32), None, l2_eps)
     return q, k, v
 
 
@@ -776,7 +778,7 @@ class GatedDeltaNet(nn.Module):
             else:
                 cache[0] = mx.contiguous(conv_input[:, -n_keep:, :])
         # knurlogic vendored edit 9: conv + silu + split + q/k norm, compiled
-        # (edits 1 and 8 inside _gdn_pre_plain)
+        # (edits 1, 8 and 14 inside _gdn_pre_plain)
         q, k, v = _gdn_pre(conv_input, self.conv1d.weight, self.n_k, self.dk,
                            self.n_v, self.dv)
 
@@ -796,6 +798,7 @@ class GatedDeltaNet(nn.Module):
         if cache is not None:
             cache[1] = state
             cache.advance(S)
+        out = out.astype(v.dtype)  # knurlogic vendored edit 14 (float32 q/k)
         # knurlogic vendored edit 9
         return self.out_proj(_gdn_norm(self.norm, out, z).reshape(B, S, -1))
 
@@ -871,7 +874,10 @@ class GatedResidual(nn.Module):
         w = _silu(self.input_mix_weight_down(normed) / self.hc)
         w = _sigmoid(self.input_mix_weight_up(w))
         w = w.reshape(*w.shape[:-1], self.hc, self.d)
-        mixed = (w * normed.reshape(*normed.shape[:-1], self.hc, self.d)).mean(axis=-2)
+        mixed = w * normed.reshape(*normed.shape[:-1], self.hc, self.d)
+        # knurlogic vendored edit 14: the stream mean accumulates in float32
+        # and rounds once, as torch's bf16 mean does
+        mixed = mixed.astype(mx.float32).mean(axis=-2).astype(normed.dtype)
         if self.block_inject_weight is None:
             return mixed
         inject = 2 * _sigmoid(self.block_inject_weight(normed) / self.hc)
@@ -1023,12 +1029,22 @@ class _ShardedEmbedding(nn.Module):
         row_of = flat % self.rows
 
         # which shards are actually touched: decided host-side, as llama.cpp does
-        touched = np.unique(np.array(shard_of, copy=False))
-        out = mx.zeros((flat.size, self.dim), dtype=mx.float32)
-        for s in touched.tolist():
-            sel = mx.array(np.nonzero(np.array(shard_of, copy=False) == s)[0])
+        host = np.array(shard_of, copy=False)
+        # knurlogic vendored edit 15: each shard's rows looked up in shard
+        # order, then put back in place by ONE gather -- not scattered
+        # (put_along_axis) into a zeros buffer. A tensor split sums that
+        # buffer across the ranks, and under MLX_METAL_FAST_SYNCH (every
+        # cluster rank) the scattered one summed differently run to run
+        # (PROVENANCE.md, edit 15). Bit for bit the same rows.
+        order = np.argsort(host, kind="stable")
+        touched, starts = np.unique(host[order], return_index=True)
+        ends = [*starts[1:].tolist(), order.size]
+        parts = []
+        for s, a, b in zip(touched.tolist(), starts.tolist(), ends):
+            sel = mx.array(order[a:b])
             emb = getattr(self, f"shard_{s}")(mx.take(row_of, sel))
-            out = mx.put_along_axis(out, sel[:, None], emb.astype(mx.float32), axis=0)
+            parts.append(emb.astype(mx.float32))
+        out = mx.take(mx.concatenate(parts), mx.array(np.argsort(order)), axis=0)
         return out.reshape(*gid.shape, self.dim)
 
 
@@ -1085,7 +1101,10 @@ class PLELayer(nn.Module):
         query = self.norm_query(hidden)
         query = query.reshape(*query.shape[:-1], self.hc, self.d)
 
-        gate = (key * query).sum(axis=-1, keepdims=True) / math.sqrt(self.d)
+        # knurlogic vendored edit 14: the sum accumulates in float32 and
+        # rounds once, as torch's bf16 sum does
+        gate = (key * query).astype(mx.float32).sum(axis=-1, keepdims=True)
+        gate = gate.astype(key.dtype) / math.sqrt(self.d)
         gate = mx.sqrt(mx.maximum(mx.abs(gate), 1e-6)) * mx.sign(gate)
         gated = _sigmoid(gate) * value[..., None, :]
         gated = gated.reshape(*gated.shape[:-2], -1)

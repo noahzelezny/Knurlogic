@@ -319,6 +319,7 @@ def test_an_old_per_split_tensor_entry_still_restores(tmp_path):
     assert _arrays_equal(back[0][2][0], c)
 
 
+@pytest.mark.xdist_group("fast_synch_rings")
 @pytest.mark.parametrize("family", ["qwen3_5_moe", "qwen4_exp",
                                     "deepseek_v4"])
 def test_a_tensor_ring_saves_and_restores_its_slices(tmp_path, family):
@@ -329,27 +330,13 @@ def test_a_tensor_ring_saves_and_restores_its_slices(tmp_path, family):
     entry joined on one machine, continue as the original does (to the
     split's float32 rounding: the ranks compute the K/V in another
     order)."""
-    import os
-    import socket
     import subprocess
 
     import numpy as np
-
-    def free_port():
-        s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        p = s.getsockname()[1]
-        s.close()
-        return p
-    hosts = tmp_path / "hosts.json"
-    hosts.write_text(json.dumps([[f"127.0.0.1:{free_port()}"],
-                                 [f"127.0.0.1:{free_port()}"]]))
-    here = Path(__file__).resolve().parents[1] / "support"
+    from two_ranks import SUPPORT as here
+    from two_ranks import ring_env
     out = tmp_path / "res.json"
-    env = dict(os.environ, MLX_HOSTFILE=str(hosts),
-               KNURLOGIC_PROMPT_CACHE_DISK="on",
-               PYTHONPATH=os.pathsep.join(
-                   [str(here.parents[1] / "src"), str(here)] + sys.path))
+    env = ring_env(tmp_path, as_cluster=True, KNURLOGIC_PROMPT_CACHE_DISK="on")
     procs = [subprocess.Popen(
         [sys.executable, str(here / "tensor_ring_worker.py"), str(out),
          family, "cache"],

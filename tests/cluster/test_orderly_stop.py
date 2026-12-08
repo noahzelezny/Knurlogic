@@ -286,24 +286,11 @@ def test_a_follower_whose_rank_0_leaves_mid_exchange_raises_not_aborts(
         tmp_path):
     # it aborted (libc++abi, uncaught C++ exception, a crash report) when
     # the plan's bytes were read through numpy
-    import json
-    import socket
     import subprocess
     import sys
-    from pathlib import Path
 
-    def free_port():
-        s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        p = s.getsockname()[1]
-        s.close()
-        return p
-    hosts = tmp_path / "hosts.json"
-    hosts.write_text(json.dumps([[f"127.0.0.1:{free_port()}"],
-                                 [f"127.0.0.1:{free_port()}"]]))
-    src = Path(__file__).resolve().parents[2] / "src"
-    env = dict(os.environ, MLX_HOSTFILE=str(hosts),
-               PYTHONPATH=os.pathsep.join([str(src)] + sys.path))
+    from two_ranks import ring_env
+    env = ring_env(tmp_path)
     procs = [subprocess.Popen([sys.executable, "-c", _LEAVES],
                               env=dict(env, MLX_RANK=str(r)),
                               stdout=subprocess.PIPE,
