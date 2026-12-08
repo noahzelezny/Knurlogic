@@ -24,6 +24,10 @@ cu = pytest.importorskip("transformers.utils.chat_template_utils")
 
 import encoding_dsv4 as official
 
+sys.path.insert(0, str(FIX.parent))
+import agent_conversation as conversation
+from agent_conversation import TOOLS, agent, steps
+
 from knurlogic.engine import templates
 from knurlogic.engine.families.deepseek import chat_template as dsml
 from knurlogic.engine.runtime import prompt as P
@@ -38,11 +42,7 @@ STUB = Path(os.environ.get("KNURLOGIC_TEST_DEEPSEEK_V4") or "/nonexistent")
 
 def render(messages, tools=None, gen=True, **kw):
     """The port, rendered the way transformers renders it."""
-    extra = {"tools": tools} if tools else {}
-    out, _ = cu.render_jinja_template(
-        conversations=[copy.deepcopy(messages)], chat_template=TEMPLATE,
-        add_generation_prompt=gen, bos_token=BOS, **extra, **kw)
-    return out[0]
+    return conversation.render(TEMPLATE, messages, tools, gen, BOS, **kw)
 
 
 def encode(messages, tools=None, mode="chat"):
@@ -61,47 +61,6 @@ def encode(messages, tools=None, mode="chat"):
                 tc["function"]["arguments"] = json.dumps(a,
                                                          ensure_ascii=False)
     return official.encode_messages(ms, thinking_mode=mode)
-
-
-TOOLS = [{"type": "function", "function": {
-    "name": "read_file", "description": "Read a file.",
-    "parameters": {"type": "object",
-                   "properties": {"path": {"type": "string"},
-                                  "lines": {"type": "integer"}},
-                   "required": ["path"]}}},
-    {"type": "function", "function": {
-        "name": "grep", "description": "Search.",
-        "parameters": {"type": "object",
-                       "properties": {"pattern": {"type": "string"},
-                                      "flags": {"type": "array"}}}}}]
-
-
-def _call(i, name="read_file", **args):
-    return {"id": f"t{i}", "type": "function",
-            "function": {"name": name, "arguments": args or {"path": f"f{i}"}}}
-
-
-def agent(rounds=3, reasoning=True):
-    """goal, then tool rounds (one parallel), then the answer."""
-    h = [{"role": "system", "content": "You are a coding agent."},
-         {"role": "user", "content": "Goal: read the files."}]
-    for i in range(rounds):
-        a = {"role": "assistant", "content": "" if i else "Reading.",
-             "tool_calls": [_call(i, lines=5 * i, path=f"f{i}")]}
-        if i == 1:
-            a["tool_calls"].append(_call(10 + i, "grep", pattern="x|y",
-                                         flags=["-n", True, None]))
-        if reasoning:
-            a["reasoning_content"] = f"step {i}"
-        h.append(a)
-        if i == 1:     # results out of call order: sorted back
-            h.append({"role": "tool", "tool_call_id": "t11",
-                      "content": "grep hit"})
-        h.append({"role": "tool", "tool_call_id": f"t{i}",
-                  "content": f"contents of f{i}"})
-    h.append({"role": "assistant", "content": "Done: three files.",
-              **({"reasoning_content": "all read"} if reasoning else {})})
-    return h
 
 
 # ------------------------------------------------------------- equivalence
@@ -130,8 +89,7 @@ def _conversations():
     h = agent()
     yield "agent", h, TOOLS
     yield "agent, open", h[:-1], TOOLS
-    yield "agent, next question", h + [
-        {"role": "user", "content": "And f3?"}], TOOLS
+    yield "agent, next question", [*h, {"role": "user", "content": "And f3?"}], TOOLS
     yield "no system", h[1:], TOOLS
     yield "no tools", [{"role": "system", "content": "Be brief."},
                        {"role": "user", "content": "Hi"},
@@ -279,7 +237,7 @@ def test_agent_loop_renders_keep_earlier_checkpoints_as_prefixes(mode):
         if m["role"] == "tool" and (i + 1 == len(full)
                                     or full[i + 1]["role"] != "tool"):
             steps.append(full[:i + 1])
-    steps.append(full + [{"role": "user", "content": "And f3?"}])
+    steps.append([*full, {"role": "user", "content": "And f3?"}])
     steps.append(steps[-1] + [{"role": "assistant", "content": "f3 too.",
                                "reasoning_content": "ok"},
                               {"role": "user", "content": "Summarize."}])
@@ -490,23 +448,23 @@ def test_a_dsml_tool_call_parses_through_the_engine(tmp_path):
 
 
 @pytest.mark.parametrize("mode", ["chat", "thinking"])
-def test_the_latest_reminder_kwarg_is_deepseeks_reminder_before_the_last_user_turn(
+def test_the_latest_reminder_kwarg_is_deepseeks_reminder_before_the_first_user_turn(
         mode):
     """The chat page sends the date and language as a kwarg (without a
     language the model reasons in Chinese): it renders as the official
-    latest_reminder message before the last user turn, and a request that
-    carries its own reminder keeps it."""
+    latest_reminder message before the first user turn, where DeepSeek's
+    goldens put it, and a request that carries its own reminder keeps it."""
     r = "2026-10-02,Friday,en-US"
     for h in ([{"role": "user", "content": "hello there!"}],
               [{"role": "system", "content": "Be brief."},
                {"role": "user", "content": "hi"},
                {"role": "assistant", "content": "Hello."},
                {"role": "user", "content": "and now?"}]):
-        k = max(i for i, m in enumerate(h) if m["role"] == "user")
-        want = encode(h[:k] + [{"role": "latest_reminder", "content": r}]
-                      + h[k:], mode=mode)
+        k = next(i for i, m in enumerate(h) if m["role"] == "user")
+        want = encode([*h[:k], {"role": "latest_reminder", "content": r},
+                       *h[k:]], mode=mode)
         assert render(h, thinking_mode=mode, latest_reminder=r) == want
-        own = h[:k] + [{"role": "latest_reminder", "content": "x,de"}] + h[k:]
+        own = [*h[:k], {"role": "latest_reminder", "content": "x,de"}, *h[k:]]
         assert render(own, thinking_mode=mode, latest_reminder=r) == \
             encode(own, mode=mode)
     assert render(h, thinking_mode=mode) == encode(h, mode=mode)
@@ -542,17 +500,42 @@ def test_each_agent_steps_checkpoint_is_a_prefix_of_the_next_prompt():
     import itertools
 
     h = agent(rounds=3)[:-1]              # ends on a tool result
-    steps = [i + 1 for i, m in enumerate(h) if m["role"] == "tool"
-             and (i + 1 == len(h) or h[i + 1]["role"] == "assistant")]
+    at = steps(h)
     # Flash's text is "max"'s; Vision-Exp's (dsv4_vision) "high"'s and "max"'s
     for kw in ({"reasoning_effort": "max"},
                {"reasoning_effort": "high", "dsv4_vision": True},
                {"reasoning_effort": "max", "dsv4_vision": True}):
-        for a, b in itertools.pairwise(steps):
+        for a, b in itertools.pairwise(at):
             mine = render(h[:a], gen=False, thinking_mode="thinking", **kw)
             nxt = render(h[:b], thinking_mode="thinking", **kw)
             assert nxt.startswith(mine), (kw, a)
             assert "Reasoning Effort" in nxt[len(mine):]
+
+
+@pytest.mark.parametrize("vision", [False, True])
+@pytest.mark.parametrize("effort", [None, "low", "high", "max"])
+def test_each_steps_checkpoint_is_a_prefix_of_the_next_prompt_with_a_reminder(
+        vision, effort):
+    """The page sends latest_reminder on every request. Before the last
+    user turn it moved every step, so the checkpoint (rendered without the
+    generation prompt) held it where the next prompt did not, and
+    DeepSeek-V4's untrimmable cache fell back to the system prompt. Before
+    the first user turn it stays put: every step, a fresh user turn
+    included, extends the last checkpoint."""
+    import itertools
+
+    h = [*agent(rounds=3), {"role": "user", "content": "And now?"}]
+    at = [*steps(h), len(h)]
+    kw = {"latest_reminder": "en-US,2026-12-08"}
+    if effort:
+        kw["reasoning_effort"] = effort
+    if vision:
+        kw["dsv4_vision"] = True
+    for a, b in itertools.pairwise(at):
+        mine = render(h[:a], TOOLS, gen=False, thinking_mode="thinking", **kw)
+        nxt = render(h[:b], TOOLS, thinking_mode="thinking", **kw)
+        assert nxt.startswith(mine), (a, b)
+        assert nxt.count("<\uff5clatest_reminder\uff5c>") == 1
 
 
 def test_a_tool_results_text_parts_are_joined_as_flashs_encoder_joins_them():

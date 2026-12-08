@@ -284,21 +284,33 @@ PRESERVE = "preserve_thinking"
 #: trained on the way 3.6 is -- the price of not re-prefilling a hybrid
 #: model's whole conversation once per user turn. A request's
 #: `preserve_thinking: false` restores the template's own behaviour.
-_DROP = re.compile(r"(\{%-?\s*if\s+)(loop\.index0\s*>\s*ns\.last_query_index)"
-                   r"(\s*-?%\})")
+#: Gemma 4 drops the same way, inside a longer condition
+#: (`thinking_text and loop.index0 > ns_turn.last_user_idx and ...`): with
+#: reasoning sent back, every fresh user message re-read the conversation.
+_DROP = re.compile(r"(\{%-?\s*if\s+)?(loop\.index0\s*>\s*ns(?:_turn)?\."
+                   r"(?:last_query_index|last_user_idx))(\s*-?%\})?")
 _SWITCH = "(preserve_thinking is defined and preserve_thinking is true) or "
+
+
+def _switched(m: re.Match) -> str:
+    """The drop condition `m` behind the switch: spelled as Qwen3.6 spells
+    it when it is the whole `if`, bracketed inside a longer one."""
+    if m[1] and m[3]:
+        return f"{m[1]}{_SWITCH}({m[2]}){m[3]}"
+    return f"{m[1] or ''}({_SWITCH}({m[2]})){m[3] or ''}"
 
 
 def _preserving_template(tokenizer) -> str | None:
     """The template with Qwen3.6's preserve_thinking switch added, for a
-    template that has Qwen3.5's think-drop and no switch; else None."""
+    template that has Qwen3.5's (or Gemma 4's) think-drop and no switch;
+    else None."""
     t = getattr(tokenizer, "chat_template", None)
     if not isinstance(t, str) or PRESERVE in t:
         return None
     cached: Any = getattr(tokenizer, "_knurlogic_preserving", False)
     if cached is not False and cached[0] is t:
         return cached[1]
-    new, n = _DROP.subn(lambda m: f"{m[1]}{_SWITCH}({m[2]}){m[3]}", t)
+    new, n = _DROP.subn(_switched, t)
     out = new if n == 1 else None
     try:
         tokenizer._knurlogic_preserving = (t, out)
@@ -418,8 +430,17 @@ def _segment(tokenizer, messages, render, prompt):
             messages, add_generation_prompt=False, tokenize=True, **render))
     except _templates.TEMPLATE_ERRORS:
         hist = []
-    if sys_end < len(hist) < tail and prompt[:len(hist)] == hist:
-        tail = len(hist)
+    # Where the history's tokens stop matching the prompt's: its end, or
+    # short of it when the generation prompt's first characters merge into
+    # its last token (DeepSeek-V4: a tool result's `>` and the effort
+    # text's leading blank line tokenize as one `>\n\n`, so the checkpoint
+    # fell back to before `<think>`, past the effort text the next step
+    # does not have -- every agent step from the system prompt, Chuck's
+    # PM, 2026-12-07). The tokens before the merge are the next step's.
+    same = next((i for i, (a, b) in enumerate(zip(hist, prompt)) if a != b),
+                min(len(hist), len(prompt)))
+    if sys_end < same < tail:
+        tail = same
     if sys_end < tail:
         segs.append(prompt[sys_end:tail])
         types.append("user")

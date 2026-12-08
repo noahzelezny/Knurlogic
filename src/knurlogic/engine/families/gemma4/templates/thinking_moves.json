@@ -7,6 +7,10 @@
   [
    "{%- if add_generation_prompt -%}\n    {%- if ns.prev_message_type != 'tool_response' and ns.prev_message_type != 'tool_call' -%}\n        {{- '<|turn>model\\n' -}}",
    "{%- if add_generation_prompt -%}\n    {%- if ns.prev_message_type != 'tool_response' and ns.prev_message_type != 'tool_call' -%}\n        {%- if enable_thinking is defined and enable_thinking -%}\n            {{- '<|turn>system\\n<|think|><turn|>\\n' -}}\n        {%- endif -%}\n        {{- '<|turn>model\\n' -}}"
+  ],
+  [
+   "    {%- if not continue_same_model_turn -%}\n        {{- '<|turn>' + role + '\\n' }}",
+   "    {%- if not continue_same_model_turn -%}\n        {%- if role == 'model' and enable_thinking is defined and enable_thinking -%}\n            {{- '<|turn>system\\n<|think|><turn|>\\n' -}}\n        {%- endif -%}\n        {{- '<|turn>' + role + '\\n' }}"
   ]
  ]
 }

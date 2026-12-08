@@ -4,10 +4,26 @@ ranks' side of those ops (engine/split/tensor)."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from knurlogic.engine.prompt_cache.layers import Store
     from knurlogic.engine.split.ring import Journal
+
+
+def parked_on_disk(meta: dict, store: Store | None = None) -> bool:
+    """A park may free the entry `meta` describes: its file is on disk and,
+    on a ring's per-layer store, already committed. One still in
+    `store.pending` has no entry.json until the commit op ships, and a
+    read-back before that would refuse it (the session's next step falling
+    back to the system prompt), so it stays in memory. Rank 0 and every
+    follower decide alike: each pends the same names until the same
+    commit op."""
+    f = meta.get("file")
+    if not f or not Path(f).exists():
+        return False
+    return store is None or Path(f).name not in store.pending
 
 
 class JournalPromptCache:
@@ -116,8 +132,6 @@ def apply_cache_op(op: dict, cache, model_key, last: dict,
     `disk_key`: its per-split directory and key; `store`: its per-layer
     store (engine/prompt_cache/layers), `link` the ring's (the commit's
     vote)."""
-    from pathlib import Path
-
     from knurlogic.engine.prompt_cache import disk as prompt_disk
     from knurlogic.engine.prompt_cache import layers
     from knurlogic.engine.split.link import Desync
@@ -142,13 +156,12 @@ def apply_cache_op(op: dict, cache, model_key, last: dict,
     elif kind == "park_session":
         # rank 0 parked the session: the same entries saved, then freed --
         # those this rank's save wrote (all of them: a ring has no
-        # not-worth-it skip)
+        # not-worth-it skip) and whose commit has shipped (parked_on_disk)
         mine = {tuple(t) for _, t in cache.of_session(op["session"])}
         if mine:
             save_disk(only_new=True, select=mine)
         for m, t in cache.of_session(op["session"]):
-            meta = cache.owners.get(tuple(t)) or {}
-            if meta.get("file") and Path(meta["file"]).exists():
+            if parked_on_disk(cache.owners.get(tuple(t)) or {}, store):
                 cache.remove(m, t)
     elif kind == "read_back":
         # rank 0 read a parked or evicted entry back for the request it is

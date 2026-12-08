@@ -13,7 +13,11 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+SUPPORT = ROOT / "tests" / "support"
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(SUPPORT))
+
+from agent_conversation import render
 
 from knurlogic.engine.model import thinking as T
 
@@ -28,6 +32,12 @@ RUNGS = {
     "TheDrainFlorist--gemma-4-26b-a4b-it-VQ-6.2bpw": "gemma_toggle",
     "TheDrainFlorist--GLM-5.3-Flash-VQ-2.7bpw": "glm_effort",
 }
+
+
+#: dialects whose on/off is written before each model turn, in the history
+#: too (Gemma 4: a step ending in a tool result continues inside a model
+#: turn, so a marker beside the generation prompt alone was lost there)
+ON_IN_HISTORY = {"gemma_toggle"}
 
 
 def _template(rung):
@@ -50,6 +60,36 @@ def test_each_released_template_is_its_dialect(rung, dialect):
     assert T.detect(t)[0] == dialect
 
 
+class _MlxLmWrapped:
+    """A maker's template behind mlx-lm's TokenizerWrapper, which injects
+    enable_thinking=<has_thinking> (True: the tokenizer has <think>) when a
+    request is silent."""
+
+    def __init__(self, template):
+        self.chat_template = template
+
+    def apply_chat_template(self, msgs, add_generation_prompt=True,
+                            tokenize=False, **kw):
+        kw.setdefault("enable_thinking", True)
+        return render(self.chat_template, msgs, gen=add_generation_prompt,
+                      **kw)
+
+
+def test_qwen4_is_its_own_dialect_and_every_level_renders():
+    """Qwen4-35B's template (tests/support/qwen4_template) reads
+    enable_thinking and reasoning_effort like Qwen3.8's but refuses
+    "medium", has "high" and defaults to it. Behind mlx-lm's injected
+    enable_thinking=True, reasoning_effort="off" alone is a conflict the
+    template raises on, so "none" turns enable_thinking off."""
+    maker = (SUPPORT / "qwen4_template" / "chat_template.jinja").read_text()
+    name, spec = T.detect(maker)
+    assert name == "qwen4_effort"
+    T._probe_cache.clear()
+    p = T.probe(_MlxLmWrapped(maker), maker, spec)
+    assert p["verified"], p["renders"]
+    assert p["default"] == spec["default"] == "high"
+
+
 def test_a_template_with_no_controls_is_no_dialect():
     assert T.detect("{{ messages[0].content }}") == (None, None)
     kw, rep = T.resolve("low", None, None)
@@ -60,6 +100,8 @@ def test_a_template_with_no_controls_is_no_dialect():
 EXPECT = {
     "qwen_effort": {"none": "off", "minimal": "low", "low": "low",
                     "medium": "medium", "high": "xhigh", "xhigh": "xhigh"},
+    "qwen4_effort": {"none": "off", "minimal": "low", "low": "low",
+                     "medium": "high", "high": "high", "xhigh": "xhigh"},
     "qwen_toggle": {"none": "off", "minimal": "on", "low": "on",
                     "medium": "on", "high": "on", "xhigh": "on"},
     "gemma_toggle": {"none": "off", "minimal": "on", "low": "on",
@@ -465,6 +507,13 @@ def test_each_released_model_is_served_a_template_that_keeps_the_cache(rung):
     text = T.template_of(d)
     spec = T.detect(text)[1]
     first, last_user = _first_difference(text, spec)
+    if RUNGS[rung] in ON_IN_HISTORY:
+        # thinking on/off is written before each model turn, the history's
+        # too: a toggle re-reads from the first answer, never the system
+        # prompt and first question
+        base = _render_conversation(text, {})
+        last_user = base.rindex("<|turn>model", 0,
+                                base.index("FIRST-ANSWER"))
     assert first >= last_user, (
         f"{rung}: levels differ at character {first}, inside the "
         f"conversation (it ends at {last_user})")
@@ -696,3 +745,25 @@ def test_sampling_defaults_carry_qwen35s_non_thinking_set(tmp_path):
         "presence_penalty": 1.5}   # Qwen3.8-Flash-Next's README
     (tmp_path / "config.json").write_text('{"model_type": "qwen3_next"}')
     assert "non_thinking" not in sampling_defaults(tmp_path)
+
+
+@pytest.mark.parametrize("level", ["low", "xhigh"])
+@pytest.mark.parametrize("rung", sorted(r for r, d in RUNGS.items()
+                                        if d == "qwen_effort"))
+def test_qwen38_a_new_user_turn_keeps_the_conversation_checkpoint(rung,
+                                                                  level):
+    """Qwen3.8's level text sits in the reply's prompt, not in the last user
+    turn: a fresh user message (which moves ns.last_query_index) leaves the
+    previous turn's checkpoint render a prefix of the next prompt."""
+    d = MODELS / rung
+    if not d.is_dir():
+        pytest.skip(f"{rung} not on this box")
+    served = T.template_of(d)
+    kw = _kw("qwen_effort", level)
+    done = [{"role": "system", "content": "SYS"},
+            {"role": "user", "content": "Q1"},
+            {"role": "assistant", "content": "A1"}]
+    ckpt = render(served, done, gen=False, **kw)
+    nxt = render(served, [*done, {"role": "user", "content": "Q2"}], **kw)
+    assert f"Reasoning effort is set to {level}" in nxt
+    assert nxt.startswith(ckpt)

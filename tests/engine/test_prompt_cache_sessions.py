@@ -531,14 +531,17 @@ def test_keep_none_leaves_only_the_shared_system_checkpoint(sched):
     assert len(s.cache.live()) > 1
 
 
-def _turns(*users, system=(), **kw):
+def _turns(*users, system=(), answered=False, **kw):
     """A Job whose messages are a system prompt, then one user message per
-    `users` (lists of token ids, as text)."""
+    `users` (lists of token ids, as text) -- or, `answered`, user and
+    assistant turns alternating (an agent's history, ending on a user
+    turn)."""
     from knurlogic.engine.runtime import prompt as P
     from knurlogic.engine.runtime.scheduler import Job
     say = lambda ids: " ".join(str(i) for i in ids)
     msgs = [{"role": "system", "content": say(system)}] + [
-        {"role": "user", "content": say(u)} for u in users]
+        {"role": "assistant" if answered and i % 2 else "user",
+         "content": say(u)} for i, u in enumerate(users)]
     return Job(P.ChatRequest(messages=msgs), P.PromptArgs(), **kw)
 
 
@@ -645,7 +648,9 @@ def test_a_load_restores_nothing_and_a_restore_asks_for_one(sched):
     cmd = s.restore_prompt_cache("r1")
     assert cmd.done.wait(60) and not cmd.error
     assert cmd.result["restored"] == 1 and cmd.result["tokens"] > len(p)
-    assert s.cache.hit_length(s.host.model_key, p) >= len(p) - 1
+    # its answer's entry, back in memory (the tiny model is hybrid: the
+    # entry continues p but cannot be cut back to serve p itself)
+    assert [list(t[:len(p)]) for _m, t, _e, _o in s.cache.live()] == [p]
 
 
 def test_a_session_parked_on_request_is_read_back(sched):
@@ -845,3 +850,116 @@ def test_only_rank_0_sweeps_and_names_what_it_deleted(tmp_path, monkeypatch):
     gone: list = []
     D.sweep(removed=gone)
     assert [p.name for p in gone] == [p.name for p in old]
+
+
+def test_a_step_served_from_a_checkpoint_leaves_its_own(sched):
+    """An agent's step 2, served from step 1's conversation checkpoint,
+    stores its own there, and step 3 is served from it (Chuck,
+    2026-12-07: from step 2 on every step fell back to the system
+    prompt's)."""
+    s = sched
+    s.load("/nonexistent/tiny-chain").done.wait(60)
+    s._prefill_tps = None
+    sys_p = list(s.prompts[0][:20])
+    u1, a1, u2, a2, u3 = (list(s.prompts[i % len(s.prompts)][:12])
+                          for i in range(1, 6))
+    used = []
+    for turns in ((u1,), (u1, a1, u2), (u1, a1, u2, a2, u3)):
+        _, usage = _collect(s.submit(_turns(
+            *turns, system=sys_p, answered=True, max_tokens=3,
+            session="c1", keep="latest", pin=True)))
+        used.append(usage["knurlogic"]["cache"]["used"])
+    assert used[1] > len(sys_p) and used[2] > used[1], used
+
+
+def test_a_drafting_step_served_from_a_checkpoint_leaves_its_own(monkeypatch):
+    """The same chain through the drafting engine (MTPBatchGenerator), whose
+    checkpoints are reported one per call and carry the head's cache."""
+    from mlx import nn
+    from test_batch_drafting import _tiny
+
+    from knurlogic.engine.mtp import binding
+    from knurlogic.engine.runtime.scheduler import Scheduler
+    model, head, prompts = _tiny(512)
+    mx.eval([v if isinstance(v, mx.array) else v.parameters()
+             for v in vars(head).values()
+             if isinstance(v, (mx.array, nn.Module))])
+    monkeypatch.setitem(binding.DRAFT, "on", True)
+    monkeypatch.setitem(binding.DRAFT, "head", head)
+    s = Scheduler(Host(model, Tok(prompts)), prefill_step_size=16).start()
+    s.prompts = prompts
+    test_a_step_served_from_a_checkpoint_leaves_its_own(s)
+
+
+class _PendingStore:
+    """A ring's per-layer store whose saves wait for the commit op: every
+    file the side map names is pending, none committed yet."""
+
+    def __init__(self, owners, d):
+        self.owners, self.dir, self.outbox = owners, d, []
+        self.pending = {}
+
+    def save(self, lru, commit=True, **kw):
+        for meta in self.owners.values():
+            if meta.get("file"):
+                self.pending[Path(meta["file"]).name] = []
+        return {"saved": 0, "bytes": 0, "pending": []}
+
+
+def test_a_park_on_a_ring_keeps_what_its_commit_has_not_shipped(sched):
+    """On a ring a park's save waits for the commit op, which ships at the
+    next exchange; the session's next request, admitted in the same tick,
+    would find its checkpoint out of memory and unreadable (no entry.json
+    yet) and fall back to the system prompt. The pending entry stays in
+    memory: the next request hits the parked checkpoint whole."""
+    s = sched
+    s.load("/nonexistent/tiny-park-ring").done.wait(60)
+    s._prefill_tps = None
+    p = s.prompts[2]
+    _collect(s.submit(_job(p, max_tokens=4, session="pm")))
+    cmd = s.save_prompt_cache("pm")             # files on disk to point at
+    assert cmd.done.wait(60) and not cmd.error
+    nxt = [*p, 5, 6, 7]
+    t = max((tuple(t) for _, t in s.cache.of_session("pm")
+             if tuple(nxt[:len(t)]) == tuple(t)), key=len)
+    meta = s.cache.owners[t]
+    assert meta.get("file")
+    try:
+        s._store = _PendingStore(s.cache.owners, Path(meta["file"]).parent)
+        got = s._park("pm")
+    finally:
+        s._store = None
+    assert got["freed"] == 0 and s.cache.of_session("pm")
+    _, warm = _collect(s.submit(_job(nxt, max_tokens=4, session="pm")))
+    assert warm["knurlogic"]["cache"]["used"] >= len(t) - 1
+
+
+def test_a_follower_keeps_a_parked_entry_its_commit_has_not_shipped(
+        tmp_path, monkeypatch):
+    """A follower's park_session decides as rank 0 does: an entry still
+    pending its commit stays in memory, so both ranks admit the session's
+    next request from the same hit."""
+    from knurlogic.engine.prompt_cache.ring import apply_cache_op
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    key = _key()
+    d = LOC.fallback() / D.key_id(key)
+    f = PromptCache(10)
+    f.insert("m", [1, 2, 3, 4, 5, 6, 7, 8], _kv(), "assistant",
+             owner=_own("pm"))
+    store = _PendingStore(f.owners, d)
+    shipped = []
+
+    def save_disk(only_new=False, select=None):
+        f.live()
+        D.save(f.lru, key, owners=f.owners, only_new=only_new,
+               select=select, sweep_after=False)
+        if not shipped:
+            store.save(f.lru)
+    assert apply_cache_op({"op": "park_session", "session": "pm"}, f, "m", {},
+                          save_disk, d, key, store=store)
+    assert len(f.of_session("pm")) == 1
+    store.pending.clear()                       # the commit shipped
+    shipped.append(True)
+    apply_cache_op({"op": "park_session", "session": "pm"}, f, "m", {},
+                   save_disk, d, key, store=store)
+    assert f.of_session("pm") == []

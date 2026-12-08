@@ -61,10 +61,10 @@ def test_a_request_that_would_hit_does_not_when_reuse_is_off(
     try:
         s.load(path).done.wait(60)
         # a saved entry would be restored at load and hit
-        _, first = _collect(s.submit(_job(p + [5, 6, 7], max_tokens=4,
+        _, first = _collect(s.submit(_job([*p, 5, 6, 7], max_tokens=4,
                                           session="r1")))
         # and an earlier request's prefix in memory would hit
-        _, second = _collect(s.submit(_job(p + [5, 6, 7, 8, 9],
+        _, second = _collect(s.submit(_job([*p, 5, 6, 7, 8, 9],
                                            max_tokens=4)))
         if reuse == "on":
             assert first["knurlogic"]["cache"]["disk"]["tokens"] > 0
@@ -78,3 +78,20 @@ def test_a_request_that_would_hit_does_not_when_reuse_is_off(
             assert D.list_disk(tmp_path)
     finally:
         s.unload().done.wait(60)
+
+
+def test_an_untrimmable_longer_entry_counts_no_hit_past_a_shorter_one():
+    # an agent's last answer is stored past where its next prompt diverges;
+    # fetch cannot cut an untrimmable cache back, so the hit is the shorter
+    # entry's -- counting the longer one hid a saved checkpoint on disk
+    from mlx_lm.models.cache import ArraysCache, KVCache
+    c = M.PromptCache(4)
+    kv = KVCache()
+    kv.update_and_fetch(mx.zeros((1, 1, 2, 8)), mx.zeros((1, 1, 2, 8)))
+    c.insert("m", [1, 2], [kv], "system")
+    arr = ArraysCache(1)
+    arr[0] = mx.zeros((1, 4))
+    c.insert("m", [1, 2, 3, 4, 5, 9], [arr], "assistant")
+    prompt = [1, 2, 3, 4, 5, 6, 7]
+    assert c.hit_length("m", prompt) == 2
+    assert len(prompt) - len(c.fetch("m", prompt)[1]) == 2

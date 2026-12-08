@@ -8,6 +8,7 @@ tests/support/artifacts/:
   gemma-4-26b-a4b-it-VQ-6.2bpw    TheDrainFlorist/gemma-4-26b-a4b-it-VQ-6.2bpw
 """
 import importlib
+import itertools
 import json
 import sys
 from pathlib import Path
@@ -63,3 +64,32 @@ def test_sampling_defaults_are_the_generation_configs(art):
     from knurlogic.engine.families import sampling_defaults
     assert sampling_defaults(art) == {"temp": 1.0, "top_k": 64,
                                       "top_p": 0.95}
+
+
+@pytest.mark.parametrize("art", ARTIFACTS, ids=lambda a: a.name)
+def test_thinking_on_reaches_every_step_of_an_agent_loop(art):
+    """Thinking on, served (the `<|think|>` move): the model turn a user
+    message opens is preceded by `<|think|>`, in the history too -- the
+    move once wrote it only beside the generation prompt's new model turn,
+    and a step ending in a tool result continues inside the model turn, so
+    every such step lost it: thinking silently off mid-loop. Each step's
+    checkpoint (no generation prompt) stays a prefix of the next prompt,
+    at tool steps and at a fresh user turn."""
+    pytest.importorskip("transformers.utils.chat_template_utils")
+    sys.path.insert(0, str(ROOT / "tests/support"))
+    from agent_conversation import TOOLS, agent, render
+
+    from knurlogic.engine import templates
+    maker = (art / "chat_template.jinja").read_text(encoding="utf-8")
+    served = templates.override(maker, art.name)
+    assert served is not None
+    h = agent(rounds=2, reasoning=False)
+    h.append({"role": "user", "content": "Now fix f1."})
+    on = {"enable_thinking": True}
+    think = "<|turn>system\n<|think|><turn|>\n<|turn>model\n"
+    asks = [i + 1 for i, m in enumerate(h) if m["role"] in ("user", "tool")]
+    for a in asks:
+        assert think in render(served, h[:a], TOOLS, **on), a
+    for a, b in itertools.pairwise(asks):
+        assert render(served, h[:b], TOOLS, **on).startswith(
+            render(served, h[:a], TOOLS, False, **on))

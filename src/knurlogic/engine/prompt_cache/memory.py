@@ -73,7 +73,14 @@ class PromptCache:
             return max(len(tokens) - 1, 0)
         short = len(r.shorter) if r.shorter is not None else 0
         if r.longer is not None and r.common_prefix > short:
-            return min(len(tokens) - 1, r.common_prefix)
+            from mlx_lm.models import cache as C
+            longer = self.lru._trie.get(r.model, r.longer)
+            # fetch cuts a longer entry back only when it can be trimmed;
+            # an untrimmable one (hybrid, DeepSeek-V4) serves nothing, and
+            # counting its common prefix hid a shorter saved entry from
+            # _read_back (Chuck's PM, 2026-12-07: every step from the pin)
+            if C.can_trim_prompt_cache(longer.prompt_cache):
+                return min(len(tokens) - 1, r.common_prefix)
         return short
 
     def insert(self, key, tokens, cache, kind: str, origin=None,

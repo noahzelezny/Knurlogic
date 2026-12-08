@@ -211,9 +211,12 @@ def test_tool_descriptions_are_neutralized():
     req = P.ChatRequest(messages=[{"role": "user", "content": "hi"}],
                         tools=tools)
     prompt, *_ = P.tokenize(None, w, req, P.PromptArgs())
+    tools[0]["function"]["description"] = "plain"
+    plain, *_ = P.tokenize(None, w, req, P.PromptArgs())
     start = w.convert_tokens_to_ids("<|im_start|>")
-    # the template's own turns only: system (tools), user, assistant
-    assert prompt.count(start) == 3
+    # the template's own turns only (system with the tools, user, the
+    # effort's system turn, assistant): none from the description
+    assert prompt.count(start) == plain.count(start)
 
 
 def test_the_conversation_checkpoint_ends_before_the_generation_prompt():
@@ -415,3 +418,32 @@ def test_continue_final_message_needs_an_assistant_turn_last():
                         continue_final=True)
     with pytest.raises(P.PromptError, match="assistant"):
         P.tokenize(None, QwenTok(), req, P.PromptArgs())
+
+
+class MergingTok(Tok):
+    """The generation prompt's first characters merge into the history's
+    last token (DeepSeek-V4: a tool result's `>` and the effort text's
+    blank line tokenize as one `>\\n\\n`): its END becomes END + 1."""
+    def apply_chat_template(self, messages, add_generation_prompt=False,
+                            tokenize=True, **kw):
+        out = super().apply_chat_template(messages, add_generation_prompt,
+                                          tokenize, **kw)
+        if add_generation_prompt:
+            out[-3] = END + 1
+        return out
+
+
+def test_a_generation_prompt_merging_into_the_history_cuts_before_the_merge():
+    """The conversation checkpoint ends where the history's tokens and the
+    prompt's part, not before <think>: there it held the effort text the
+    next step does not have, and every agent step re-read everything past
+    the system prompt (Chuck's PM on DeepSeek-V4, 2026-12-07)."""
+    msgs = (("system", "abcd"), ("user", "hi"), ("assistant", "call"),
+            ("tool", "result"))
+    p, segs, types, _ = P.tokenize(None, MergingTok(), _req(*msgs),
+                                   P.PromptArgs())
+    hist = Tok().apply_chat_template(
+        [{"role": r, "content": c} for r, c in msgs])
+    assert types == ["system", "user", "assistant"]
+    assert len(segs[0]) + len(segs[1]) == len(hist) - 1   # before the merge
+    assert segs[-1] == [END + 1, GEN, TS] and _joined(segs) == p

@@ -37,6 +37,13 @@ message parts are joined; engine/templates is the generic code reading it.
   - content before tool calls loses trailing newlines: the engine streams
     the `\n\n` before `<｜DSML｜tool_calls` as content, which upstream's
     parser treats as part of the block.
+  - the `latest_reminder` kwarg (the encoder has none: a request sends
+    the message) renders as that message before the first user/developer
+    turn, where DeepSeek's goldens put it (test_input_3/4), when the
+    request carries no reminder. Until 2026-12-08 it went before the LAST
+    user turn: it moved every turn, so no conversation checkpoint
+    prefixed the next prompt and every page chat turn re-prefilled from
+    the system prompt (test_deepseek_v4.py, the reminder checkpoint test).
   - `reasoning_effort="max"`'s prefix is not rendered (the name would make
     knurlogic's thinking detection read the template as GLM's).
 

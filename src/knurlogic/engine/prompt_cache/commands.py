@@ -218,15 +218,19 @@ class PromptCacheCommands:
     def _park(self, session: str, why: str = "parked on request") -> dict:
         """`session`'s entries to disk (what is not there yet), then out of
         memory -- one the save did not write (not worth it, unsaveable)
-        stays. Its next request reads them back (_read_back). Returns
-        {"saved", "bytes", "freed", "in_memory"}: written now, their size,
-        taken out of memory, still in it."""
+        stays, and on a ring one whose commit has not shipped yet. Its next
+        request reads them back (_read_back). Returns {"saved", "bytes",
+        "freed", "in_memory"}: written now, their size, taken out of
+        memory, still in it."""
         mine = {tuple(t) for _, t in self.cache.of_session(session)}
         got = self._save_disk(only_new=True, select=mine) if mine else None
+        from knurlogic.engine.prompt_cache.ring import parked_on_disk
         n = 0
         for m, t in self.cache.of_session(session):
-            meta = self.cache.owners.get(tuple(t)) or {}
-            if meta.get("file") and Path(meta["file"]).exists():
+            # on a ring, one whose commit has not shipped stays: its next
+            # request could not read it back yet (parked_on_disk)
+            if parked_on_disk(self.cache.owners.get(tuple(t)) or {},
+                              self._store):
                 n += self.cache.remove(m, t)
         if n:
             logger.info("prompt cache: session %s %s; %d entr%s parked on "

@@ -164,6 +164,21 @@ MANIFEST = {
     # Thinking controls, per CHAT-TEMPLATE DIALECT (one module, qwen3_5,
     # serves both): read off the released templates.
     "thinking": {
+        # Qwen4-35B (its tokenizer-compat template): reasoning_effort in
+        # {xhigh, high (default), low}; "medium" raises, so it is tried
+        # before qwen_effort (one more required string). Off is
+        # enable_thinking=False: mlx-lm injects enable_thinking=True into a
+        # request without it, and the template refuses that with "off".
+        "qwen4_effort": {
+            "detect": {"all": ["enable_thinking", "reasoning_effort",
+                               "Supported efforts are xhigh, high, low "
+                               "and off"]},
+            "default": "high",
+            "native": [["none", "off", {"enable_thinking": False}],
+                       ["low", "low", {"reasoning_effort": "low"}],
+                       ["high", "high", {"reasoning_effort": "high"}],
+                       ["xhigh", "xhigh", {"reasoning_effort": "xhigh"}]],
+        },
         # Qwen3.8 27B, Flash-Next: enable_thinking, then reasoning_effort
         # in {xhigh (default), medium, low}; anything else raises.
         "qwen_effort": {

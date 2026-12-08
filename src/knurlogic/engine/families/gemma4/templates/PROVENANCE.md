@@ -5,7 +5,7 @@
 - edits to the maker's template (Gemma 4 (e4b, 26B-A4B), the artifact's chat_template.jinja; the model's terms), applied when the
   artifact's template is served (engine/templates.cache_safe); nothing of
   the maker's template is shipped here, only the edits' text.
-- deviation: `<|think|>`, written at the top of the first system turn (which thinking alone used to open), is written as a system turn of its own just before the generation prompt's model turn instead.
+- deviation: `<|think|>`, written at the top of the first system turn (which thinking alone used to open), is written as a system turn of its own just before each model turn a user message opens instead -- in the history as well as the generation prompt, so an agent step ending in a tool result (whose reply continues inside the model turn) still has it; written beside the generation prompt alone, every such step lost it (2026-10-17 to 2026-12-08).
 - why: a thinking level is about the reply asked for; text changed before
   the conversation leaves nothing of it for the prompt cache, so a changed
   level was a full prefill. After the edits a level changes only what

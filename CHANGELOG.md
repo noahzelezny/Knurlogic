@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### Prompt cache
+
+* An agent's step resumes from the previous step's conversation checkpoint
+  again on DeepSeek-V4: where a generation prompt's first characters merge
+  into the conversation's last token (a tool result's `>` and the effort
+  text's blank line are one token), the checkpoint ended before `<think>`,
+  past text the next step does not have, and every step re-read everything
+  after the system prompt (about 20 minutes a step at 109k tokens). It now
+  ends where the two renders' tokens part.
+* The hit a request is admitted with counts a longer entry only when its
+  cache can be cut back: on DeepSeek-V4 and hybrid models the over-count
+  hid a shorter entry on disk from being read back.
+* On a split model, a park keeps in memory what its commit has not shipped
+  yet, so the session's next step finds its checkpoint.
+
+### Templates
+
+* Qwen3.8: the reasoning-effort text is a system turn just before the
+  reply, not the start of the last user message: a new user message no
+  longer drops the conversation's cache.
+* Qwen4-35B has its own thinking dialect: off, low, high (default), xhigh.
+  `medium` was refused and `high` not offered.
+* Gemma 4, thinking on: `<|think|>` is written before each model turn, so a
+  step ending in a tool result keeps thinking on (it was silently off
+  mid-loop); earlier turns' reasoning a client sends back is kept, as for
+  Qwen3.5, so a new user message keeps the cache. Switching thinking on or
+  off mid-conversation re-reads from the first answer.
+* DeepSeek-V4: `latest_reminder` goes before the first user turn (where
+  DeepSeek's goldens put it), not the last, so it no longer moves each turn.
+
 ### Models
 
 - Qwen4 (`qwen4_moe`, Qwen4-35B-A3B) loads through the Qwen 3.8 (`qwen4_exp`) code: the same architecture under a new name. Not yet checked against the real weights.
