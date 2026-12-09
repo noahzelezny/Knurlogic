@@ -311,6 +311,49 @@ def test_a_step_served_whole_from_its_own_checkpoint_keeps_it():
     assert {tuple(t) for _, t in pc.of_session("w")} == {(1, 2, 3), (1, 2, 3, 4, 5)}
 
 
+def test_a_fork_and_the_step_beside_it_keep_each_others_checkpoints():
+    """Keep-latest steps of one session that ran at the same time (a fork
+    asked mid-step, the next step during the fork) each continue their own
+    line: whichever finishes last leaves the other's conversation
+    checkpoint. Chuck's PM re-read 146k tokens from the system prompt
+    twice (DeepSeek-V4, 2026-12-09); a step that ran alone still
+    replaces every earlier one."""
+    pc = PromptCache(10)
+    pm = _own("pm")
+    pc.insert("m", [1, 2, 3, 4], _kv(4), "user",
+              owner=dict(pm, step=53, latest=True))           # step 128
+    # the fork, asked while step 128 runs, then the next step (129)
+    # asked while the fork runs
+    pc.insert("m", [1, 2, 3, 4, 9, 9], _kv(6), "user",
+              owner=dict(pm, step=57, latest=True, overlap=[53, 58]))
+    assert (1, 2, 3, 4) in pc.owners
+    pc.insert("m", [1, 2, 3, 4, 5, 6], _kv(6), "user",
+              owner=dict(pm, step=58, latest=True, overlap=[57]))
+    pc.insert("m", [1, 2, 3, 4, 9, 9, 8], _kv(7), "assistant",
+              owner=dict(pm, step=57, latest=True, overlap=[53, 58]))
+    assert (1, 2, 3, 4, 5, 6) in pc.owners          # 129's, kept by the fork
+    # step 130 ran alone: only its own entries are left
+    pc.insert("m", [1, 2, 3, 4, 5, 6, 7], _kv(7), "assistant",
+              owner=dict(pm, step=60, latest=True))
+    assert list(pc.owners) == [(1, 2, 3, 4, 5, 6, 7)]
+
+
+def test_rows_of_one_session_running_together_record_each_other():
+    from knurlogic.engine.runtime import scheduler as SC
+    s = object.__new__(SC.Scheduler)
+    jobs = {u: SC.Job(request=None, args=None, session=n, keep=k)
+            for u, n, k in [(53, "pm", "latest"), (54, "rv", "latest"),
+                            (55, "pm", "")]}
+    s._rows = {u: SC._Row(j, None, []) for u, j in jobs.items()}
+    fork = SC.Job(request=None, args=None, session="pm", keep="latest")
+    s._overlap(fork, 57)
+    assert fork.overlap == {53} and jobs[53].overlap == {57}
+    assert not jobs[54].overlap and not jobs[55].overlap
+    from knurlogic.engine.prompt_cache.memory import entry_owner
+    assert entry_owner(fork, 57, "user")["overlap"] == [53]
+    assert "overlap" not in entry_owner(jobs[54], 54, "user")
+
+
 def test_a_take_over_moves_only_a_keep_latest_entry_and_rides_the_journal():
     """A fork takes a keep-latest worker's entry, never a plain session's
     (it may resume from any of its steps); the follower's side map moves

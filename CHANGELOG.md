@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Prompt cache
+
+* Two requests of one keep-latest session running at the same time (a
+  harness's side question asked mid-step, and the next step asked while
+  it runs) no longer delete each other's conversation checkpoint:
+  whichever finished last deleted the other line's, and the next step
+  re-read the conversation from the system prompt (146k tokens, 49
+  minutes, DeepSeek-V4).
+
 ## 0.1.11
 
 ### Prompt cache

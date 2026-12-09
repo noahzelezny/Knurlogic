@@ -199,7 +199,10 @@ The cache belongs to the agent (the client session), not the model.
   that only appends -- e.g. a harness's worker sessions -- sends it on every one): the
   entries a request makes replace its session's earlier steps, in memory
   and on disk, so a session holds one step (its conversation checkpoint
-  and its answer). Its system-prompt checkpoint is nobody's: one copy per
+  and its answer). Steps of the session that run at the same time (a
+  side question asked mid-step, the next step asked during it) spare
+  each other: each continues its own line, and the next step that runs
+  alone replaces them all. Its system-prompt checkpoint is nobody's: one copy per
   distinct system prompt and tools, which every session starting from it
   shares. A save with no session writes it too, and it is restored as
   shared, so the first worker after a reload skips that prefill; its

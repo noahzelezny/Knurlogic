@@ -97,8 +97,10 @@ class PromptCache:
         """Record who an entry (just inserted) belongs to. A new insert of
         the same tokens is a new entry: not on disk until saved again.
         With owner["latest"] the session keeps only this step's entries
-        (`step`: the row that made them): every earlier one leaves memory,
-        and its file is returned to be deleted."""
+        (`step`: the row that made them) and those of the steps that ran
+        alongside it (owner["overlap"]: a fork and the step it was asked
+        from each continue their own line): every other one leaves
+        memory, and its file is returned to be deleted."""
         t = tuple(tokens)
         s = (owner or {}).get("session")
         if owner is None or not s:
@@ -113,8 +115,9 @@ class PromptCache:
                           "saved_at": None, "step": step}
         if not owner.get("latest"):
             return []
+        keep = {step, *owner.get("overlap", ())}
         old = [(u, m) for u, m in self.owners.items()
-               if m["session"] == s and u != t and m.get("step") != step]
+               if m["session"] == s and u != t and m.get("step") not in keep]
         files = []
         for u, m in old:
             if m.get("file"):
@@ -230,8 +233,9 @@ class PromptCache:
 def entry_owner(job, uid=None, kind: str | None = None) -> dict | None:
     """{session, role, run} of the request a cache entry came from, or
     None when it named no session (it owns nothing). X-Cache-Keep: latest
-    adds the step (`uid`, the row) and `latest`: the entry replaces the
-    session's earlier steps. Its system-prompt checkpoint belongs to no
+    adds the step (`uid`, the row), `latest`: the entry replaces the
+    session's earlier steps, and `overlap`: the steps that ran alongside
+    it, which it spares. Its system-prompt checkpoint belongs to no
     session: one copy per distinct prefix, shared by every session that
     starts from it."""
     s = getattr(job, "session", None)
@@ -240,8 +244,11 @@ def entry_owner(job, uid=None, kind: str | None = None) -> dict | None:
     latest = getattr(job, "keep", "") == "latest"
     if latest and kind == "system":
         return {"shared": True}
-    out = {"session": s, "role": getattr(job, "role", None),
-           "run": getattr(job, "run", None)}
+    out: dict = {"session": s, "role": getattr(job, "role", None),
+                 "run": getattr(job, "run", None)}
     if latest:
         out.update(step=uid, latest=True)
+        spare = getattr(job, "overlap", None)
+        if spare:
+            out["overlap"] = sorted(spare)
     return out

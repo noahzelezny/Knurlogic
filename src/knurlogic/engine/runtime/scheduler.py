@@ -152,6 +152,11 @@ class Job:
     #: leaves nothing behind but its system prompt's checkpoint (a batch of
     #: one-off prompts: filling the cache would only evict what is reused)
     keep: str = ""
+    #: keep-latest: the steps (row uids) of its session that ran at the
+    #: same time as this one -- a fork asked mid-step, the next step
+    #: during the fork. Neither supersedes the other: each continues
+    #: from its own line (PromptCache.own)
+    overlap: set = field(default_factory=set)
     #: where this prompt left its session's longest entry, when it did
     #: (usage.knurlogic.cache.diverged; Scheduler._diverged)
     diverged: dict | None = None
@@ -944,6 +949,22 @@ class Scheduler(MemoryGuard, PromptCacheCommands):
         cachehook.pending(v, K.images_in(out[0]))
         return out
 
+    def _overlap(self, job: Job, uid: int) -> None:
+        """A keep-latest row admitted while others of its session run: each
+        records the other's step, so neither one's entries delete the
+        other's. Chuck's PM answered a worker's question in its own session
+        while its step ran; whichever finished last deleted the other
+        line's conversation checkpoint, and the PM's next step re-read
+        146k tokens from the system prompt (49 min, DeepSeek-V4,
+        2026-12-09). A next step sent before its predecessor finished
+        spares it too: one stale line held until a step runs alone."""
+        if job.keep != "latest" or not job.session:
+            return
+        for other, row in self._rows.items():
+            if row.job.session == job.session and row.job.keep == "latest":
+                row.job.overlap.add(uid)
+                job.overlap.add(other)
+
     def _take_conversation(self, job: Job, tokens: list, uid: int) -> None:
         """The conversation checkpoint a request was served from, at its own
         messages' end, owned as this request's step (`uid`): the request
@@ -1059,6 +1080,7 @@ class Scheduler(MemoryGuard, PromptCacheCommands):
         except BaseException:
             ex.remove([uid])      # admitted but unobserved: never orphaned
             raise
+        self._overlap(job, uid)
         self._rows[uid] = _Row(job, text, types,
                                admitted=time.perf_counter(), chunk=chunk)
         self._chunk_of[uid] = chunk
