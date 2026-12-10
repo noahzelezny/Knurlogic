@@ -10,6 +10,12 @@
   whichever finished last deleted the other line's, and the next step
   re-read the conversation from the system prompt (146k tokens, 49
   minutes, DeepSeek-V4).
+* When the prompt cache must shrink, each session's newest conversation
+  checkpoint and the shared system-prompt checkpoints go last. mlx-lm took
+  the oldest checkpoint whenever checkpoints outnumbered full entries, so
+  other agents' requests could evict a session's own checkpoint, the only
+  point DeepSeek-V4 and hybrid models resume from, while its outdated
+  full entry stayed. Every eviction is now logged.
 
 ## 0.1.11
 

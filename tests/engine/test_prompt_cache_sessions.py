@@ -338,6 +338,47 @@ def test_a_fork_and_the_step_beside_it_keep_each_others_checkpoints():
     assert list(pc.owners) == [(1, 2, 3, 4, 5, 6, 7)]
 
 
+def test_a_sessions_newest_checkpoint_is_evicted_last(caplog):
+    """mlx-lm evicts the oldest "user" entry whenever those outnumber the
+    "assistant" ones: another agent's checkpoint was enough to take a
+    keep-latest session's own (the one an untrimmable model resumes from)
+    while its superseded full entry stayed. Now the full entry goes, the
+    newest checkpoints of both sessions stay, and the eviction is logged."""
+    import logging
+
+    from mlx_lm.models.cache import ArraysCache
+
+    def _kv(n):                   # untrimmable: no prefix dropped on insert
+        c = ArraysCache(1)
+        c[0] = mx.zeros((1, n))
+        return [c]
+    pc = PromptCache(10)
+    pc.insert("m", [1, 2], _kv(2), "system", owner={"shared": True})
+    pc.insert("m", [1, 2, 3, 4], _kv(4), "user",
+              owner=dict(_own("pm"), step=53, latest=True))
+    pc.insert("m", [1, 2, 3, 4, 9, 9, 8], _kv(7), "assistant",
+              owner=dict(_own("pm"), step=53, latest=True))
+    pc.insert("m", [1, 2, 7, 7], _kv(4), "user",
+              owner=dict(_own("rv"), step=54, latest=True))
+    with caplog.at_level(logging.INFO, "knurlogic.engine.prompt_cache"):
+        pc.trim_to(pc.nbytes - 1)
+    assert {(1, 2, 3, 4), (1, 2, 7, 7), (1, 2)} == \
+        {tuple(t) for _, t, _, _ in pc.live()}
+    assert "evicted a 7-token assistant entry (session pm)" in caplog.text
+    # two lines of one session (a side question beside the step) keep
+    # both checkpoints; the shared system one outlasts a plain entry
+    pc.insert("m", [1, 2, 3, 4, 5], _kv(5), "user",
+              owner=dict(_own("pm"), step=57, latest=True, overlap=[53]))
+    pc.insert("m", [1, 2, 8], _kv(3), "assistant")
+    pc.insert("m", [1, 2, 8, 8], _kv(4), "assistant")
+    pc.trim_to(pc.nbytes - 1)
+    assert {(1, 2, 3, 4), (1, 2, 3, 4, 5), (1, 2, 7, 7), (1, 2),
+            (1, 2, 8, 8)} == {tuple(t) for _, t, _, _ in pc.live()}
+    # all that is left is protected: mlx-lm's own order, still logged
+    pc.trim_to(0)
+    assert len(pc.lru) == 0
+
+
 def test_rows_of_one_session_running_together_record_each_other():
     from knurlogic.engine.runtime import scheduler as SC
     s = object.__new__(SC.Scheduler)

@@ -11,7 +11,7 @@ Everything is in one package, `src/knurlogic/engine/prompt_cache/`:
 
 | file | what |
 |---|---|
-| `memory.py` | `PromptCache`: mlx-lm's LRU trie plus who owns each entry (`owners`), pins, shared checkpoints, keep-latest |
+| `memory.py` | `PromptCache`: mlx-lm's LRU trie plus who owns each entry (`owners`), pins, shared checkpoints, keep-latest, the eviction order (each session's newest checkpoint and the system checkpoints go last; every eviction logged) |
 | `layers.py` | the per-layer format (whole models, pipeline and tensor splits): `Part` (which slots a rank holds, and under tensor its head range of each and what it writes), `shard_key`, `Store` (write / read / complete check, save, index), `commit` (the ring's entry.json vote), `restore` and `agree` (the load's vote) |
 | `slices.py` | a layer's cache per head range: file names, `plan` (which files make a range), `cut` / `join` / `assemble` along the axes the family's spec names |
 | `location.py` | where the cache root is: `<models folder>/Prompt cache/`, else the fallback; `locations.json` remembers every root |

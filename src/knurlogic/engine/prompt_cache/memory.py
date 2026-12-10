@@ -9,6 +9,10 @@ made and saved."""
 
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 REUSE_ENV = "KNURLOGIC_PROMPT_CACHE_REUSE"
 
 
@@ -19,12 +23,75 @@ def reuse_on(env=None) -> bool:
     return env_on(REUSE_ENV, True, env)
 
 
+def _eviction_order(owners: dict):
+    """mlx-lm's eviction order (one queue per entry type, oldest first,
+    taken by its type rule), except that some entries go only when nothing
+    else is left: each session's newest conversation checkpoint per step
+    (two when a side question and the next step overlap), the system-prompt
+    checkpoints (shared: mlx-lm took those last too), and the entry pushed
+    last (the most recent: never its own insert's victim). mlx-lm takes the
+    oldest "user" entry whenever those outnumber the "assistant" ones,
+    which a busy server's other agents' checkpoints make routine: a
+    keep-latest session's own checkpoint went while its superseded full
+    entry stayed, and an untrimmable model (DeepSeek-V4, hybrid) can resume
+    only from the checkpoint. Every eviction is logged. Decided from the
+    entries and the side map alone, so a ring's ranks evict alike."""
+    from mlx_lm.models.cache import LRUPromptCache
+
+    class Order(LRUPromptCache.CacheOrder):
+        last = None
+
+        def push(self, model, tokens, cache_type="assistant"):
+            super().push(model, tokens, cache_type)
+            self.last = (model, tuple(tokens))
+
+        def _protected(self) -> set:
+            newest: dict = {}
+            for m, t in self._lrus.get("user", ()):
+                meta = owners.get(tuple(t)) or {}
+                if meta.get("session"):
+                    newest[meta["session"], meta.get("step")] = (m, tuple(t))
+            system = {(m, tuple(t)) for m, t in self._lrus.get("system", ())}
+            return {*newest.values(), *system, self.last}
+
+        def pop(self):
+            keep = self._protected()
+            first = self._mlx_choice()
+            for kind in [first, *(k for k in self._ordering if k != first)]:
+                q = self._lrus[kind]
+                for i, (m, t) in enumerate(q):
+                    if (m, tuple(t)) not in keep:
+                        del q[i]
+                        _log_eviction(owners, t, kind)
+                        return m, t
+            m, t = super().pop()
+            _log_eviction(owners, t, "protected")
+            return m, t
+
+        def _mlx_choice(self) -> str:
+            from itertools import pairwise
+            o = self._ordering
+            for a, b in pairwise(o):
+                if self._lrus[a] and len(self._lrus[a]) >= len(self._lrus[b]):
+                    return a
+            return o[-1]
+
+    return Order()
+
+
+def _log_eviction(owners: dict, tokens, kind: str) -> None:
+    meta = owners.get(tuple(tokens)) or {}
+    logger.info("prompt cache: evicted a %d-token %s entry (session %s)",
+                len(tokens), kind, meta.get("session"))
+
+
 class PromptCache:
-    """mlx-lm's LRUPromptCache, with the one rule it lacks: an exact hit is
+    """mlx-lm's LRUPromptCache, with the rules it lacks: an exact hit is
     returned one token short (trimmed; a cache that cannot trim is a miss),
     so there is always a token to process -- an exact hit otherwise leaves
     nothing and kills the generation thread (seen with GLM, none then
-    low effort)."""
+    low effort); and each session's newest conversation checkpoint is
+    evicted last (_eviction_order)."""
 
     def __init__(self, max_size: int = 10, max_bytes: int | None = None):
         from mlx_lm.models.cache import LRUPromptCache
@@ -35,6 +102,8 @@ class PromptCache:
         #: saved_at}} of the entries a session made. mlx-lm's LRU evicts
         #: silently (and drops prefixes on insert): pruned against it lazily
         self.owners: dict = {}
+        # who goes first when it must shrink (_eviction_order); empty yet
+        self.lru._lru = _eviction_order(self.owners)
         #: sessions pinned (X-Cache-Retain: pin, or POST .../pin): sticky
         #: on this server, for their later entries too
         self.pinned: set = set()
