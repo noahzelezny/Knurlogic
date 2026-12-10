@@ -54,6 +54,8 @@ class PromptCacheCommands:
 
     if TYPE_CHECKING:
         def _command(self, cmd: Command) -> Command: ...
+        def _limit(self) -> int: ...        # MemoryGuard's (0: unguarded)
+        def _active(self) -> int: ...
 
     def save_prompt_cache(self, session: str | None = None) -> Command:
         """Queue a save of the prompt cache to disk (prompt_disk.save), on
@@ -293,8 +295,27 @@ class PromptCacheCommands:
                     (best is None or n > len(best)) and \
                     tuple(prompt[:n]) == t:
                 best = t
-        if best is not None:
+        if best is not None and self._read_back_fits(best):
             self._read_entry(best)
+
+    def _read_back_fits(self, best: tuple) -> bool:
+        """Whether the saved entry `best` fits in the memory free now (the
+        guard's limit less what is active; unguarded: yes). One that does
+        not is a miss: the request prefills instead, and nothing is pushed
+        to swap for it (Noah, 2026-12-09: loading a model read saved
+        entries uncapped and froze the M3)."""
+        from knurlogic.engine.prompt_cache import layers
+        limit = self._limit()
+        if not limit:
+            return True
+        need = layers.size_of(Path(self._disk_index[best]["file"]))
+        room = limit - self._active()
+        if need <= room:
+            return True
+        logger.info("prompt cache: a saved %d-token entry (%.1f GiB) is not "
+                    "read back: %.1f GiB free", len(best), need / 2**30,
+                    max(room, 0) / 2**30)
+        return False
 
     def _read_entry(self, best: tuple) -> bool:
         """The saved entry `best` (a key of the disk index) into the prompt

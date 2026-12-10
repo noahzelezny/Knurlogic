@@ -21,6 +21,9 @@
   uncapped, only for the ranks' vote to discard them. Loading a 35B split
   beside DeepSeek-V4 read 58 on the Mac Studio, swapped both models' memory
   out and stalled them.
+* A saved prompt-cache entry (borrowed ones too) is read back only when a
+  request continues it and it fits in the memory free at that moment;
+  otherwise the request prefills, and the skip is logged.
 
 ## 0.1.11
 

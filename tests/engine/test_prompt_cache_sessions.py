@@ -1047,3 +1047,23 @@ def test_a_follower_keeps_a_parked_entry_its_commit_has_not_shipped(
     apply_cache_op({"op": "park_session", "session": "pm"}, f, "m", {},
                    save_disk, d, key, store=store)
     assert f.of_session("pm") == []
+
+
+def test_a_saved_entry_too_big_for_the_room_now_is_not_read_back(tmp_path):
+    """A request whose prefix matches a saved entry reads it back only when
+    it fits in the memory free at that moment; otherwise it is a miss and
+    the request prefills (Noah, 2026-12-09: restoring saved entries
+    uncapped froze the M3)."""
+    from types import SimpleNamespace
+
+    from knurlogic.engine.prompt_cache.commands import PromptCacheCommands
+    f = tmp_path / "entry.safetensors"
+    f.write_bytes(b"x" * 1000)
+    c = SimpleNamespace(_disk_index={(1, 2, 3): {"file": f}},
+                        _limit=lambda: 1500, _active=lambda: 0)
+    fits = PromptCacheCommands._read_back_fits
+    assert fits(c, (1, 2, 3))
+    c._active = lambda: 800                    # 700 B free, 1000 needed
+    assert not fits(c, (1, 2, 3))
+    c._limit = lambda: 0                       # unguarded: read back
+    assert fits(c, (1, 2, 3))

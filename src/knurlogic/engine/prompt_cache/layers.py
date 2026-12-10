@@ -299,7 +299,15 @@ def entry_meta(d: Path) -> dict | None:
     return m if isinstance(m, dict) else None
 
 
-def _dir_size(d: Path) -> int:
+def size_of(d: Path) -> int:
+    """Bytes a saved entry takes on disk: an entry directory's files, or a
+    single file's size (the per-split format). 0 if unreadable."""
+    d = Path(d)
+    if not d.is_dir():
+        try:
+            return d.stat().st_size
+        except OSError:
+            return 0
     total = 0
     try:
         for f in d.iterdir():
@@ -357,7 +365,7 @@ def units(base: Path):
                 mt = (d / ENTRY).stat().st_mtime
             except OSError:
                 continue
-            out.append((d, _dir_size(d), mt))
+            out.append((d, size_of(d), mt))
     return out
 
 
@@ -695,7 +703,7 @@ class Store:
         if max_n <= 0:
             return []
         ds = [e[3] for e in self.entries() if self.holds(e[3], e[4])][-max_n:]
-        return disk.newest_within(ds, max_bytes, _dir_size)
+        return disk.newest_within(ds, max_bytes, size_of)
 
     def read(self, dirs, drop_bad: bool | None = None) -> list:
         """Read entry directories into memory, in order: disk.read's shape,

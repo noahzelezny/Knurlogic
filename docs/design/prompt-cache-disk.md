@@ -12,7 +12,10 @@ read-back holds for both formats; "Where and how", "The key" and
 asked for: a request that continues a saved entry reads it back before
 it is admitted (any request, with or without a session), or a client
 asks with `POST /v1/prompt-cache/restore {"session"}` (that session's
-longest entry). Loading a model bare indexes what is saved and reads
+longest entry). A read-back happens only when the entry fits in the memory
+free at that moment (`_read_back_fits`: the guard's limit less what is
+active); one that does not is a logged miss and the request prefills
+(Noah, 2026-12-09). Loading a model bare indexes what is saved and reads
 none of it: a 35B-8bit on the M4 had sat at "loaded" for 36 s restoring
 40 entries (1.8M tokens) over the network share for a request that used
 none. On a ring the restore's votes still run, over nothing, on every
