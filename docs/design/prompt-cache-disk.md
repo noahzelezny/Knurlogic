@@ -15,8 +15,10 @@ asks with `POST /v1/prompt-cache/restore {"session"}` (that session's
 longest entry). Loading a model bare indexes what is saved and reads
 none of it: a 35B-8bit on the M4 had sat at "loaded" for 36 s restoring
 40 entries (1.8M tokens) over the network share for a request that used
-none. On a ring the restore's votes still run, over nothing, and a ring
-reads nothing back. Where this page or prompt-cache-shards.md describes
+none. On a ring the restore's votes still run, over nothing, on every
+rank (`split/follower.restore_at_load`: until 2026-12-09 a following rank
+still read its entries for the vote to discard), and a ring reads nothing
+back. Where this page or prompt-cache-shards.md describes
 a restore at load, that is the mechanism the votes run over, not
 something a load now does.
 

@@ -16,6 +16,11 @@
   other agents' requests could evict a session's own checkpoint, the only
   point DeepSeek-V4 and hybrid models resume from, while its outdated
   full entry stayed. Every eviction is now logged.
+* A split model's following ranks restore nothing at load, as rank 0
+  has not since 0.1.10: each still read up to 80 saved entries into memory,
+  uncapped, only for the ranks' vote to discard them. Loading a 35B split
+  beside DeepSeek-V4 read 58 on the Mac Studio, swapped both models' memory
+  out and stalled them.
 
 ## 0.1.11
 

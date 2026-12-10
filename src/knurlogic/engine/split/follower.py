@@ -331,6 +331,33 @@ def _take_rank_0_tokens(b, toks: list, split: str, rank: int) -> int:
     return differ
 
 
+def restore_at_load(host, link: Link) -> list:
+    """[key, entries, store]: this rank's prompt cache at load, at the same
+    point as rank 0's Scheduler._restore_disk and with the same decision:
+    a load restores nothing, and the votes still run in the same order
+    (the per-split one, then the per-layer one). This rank had kept reading
+    up to its prompt-cache size of entries whole, uncapped, for the vote to
+    discard: the 35B's rank on the M3 read 58 beside DeepSeek's and swapped
+    both into a stall (2026-12-09)."""
+    from knurlogic.engine.prompt_cache import disk as prompt_disk
+    from knurlogic.engine.prompt_cache import layers
+    try:
+        key = prompt_disk.host_key(host)
+    except Exception:  # a key that cannot be made is a miss (logged)
+        logger.exception("rank %d: no key for the loaded model", link.rank)
+        key = None
+    prompt_disk.agree(link, [])
+    store = None
+    try:
+        store = layers.Store.for_host(host)
+    except Exception:  # no store is a miss (logged)
+        logger.exception("rank %d: no per-layer prompt cache store",
+                         link.rank)
+    got = layers.restore(0, store, link=link) \
+        if layers.uses_layers(host) else []
+    return [key, got, store]
+
+
 def serve_follower(path: str, *, link_kind: str, working_set: int,
                    prompt_cache_size: int, completion_batch_size: int,
                    prefill_step_size: int,
@@ -377,34 +404,7 @@ def serve_follower(path: str, *, link_kind: str, working_set: int,
     disk: list = [None, [], None]
 
     def restore_disk():
-        # the same point as rank 0's Scheduler._restore_disk: collectives
-        # in the same order (the per-split vote, then the per-layer one)
-        from knurlogic.engine.prompt_cache import disk as prompt_disk
-        from knurlogic.engine.prompt_cache import layers, memory
-        # KNURLOGIC_PROMPT_CACHE_REUSE off: nothing read, the votes still
-        # run (rank 0 decides the same: the setting is ring-wide)
-        reuse = memory.reuse_on()
-        try:
-            key = prompt_disk.host_key(host)
-            got = prompt_disk.read(key, prompt_disk.candidates(
-                key, prompt_cache_size, sweep_first=False)) \
-                if key is not None and reuse else []
-        except Exception:  # a restore that fails is a miss (logged)
-            logger.exception("rank %d: reading the saved prompt cache "
-                             "failed", link.rank)
-            key, got = None, []
-        if not prompt_disk.agree(link, [g[0] for g in got]):
-            got = []
-        store = None
-        try:
-            store = layers.Store.for_host(host)
-        except Exception:  # no store is a miss (logged)
-            logger.exception("rank %d: no per-layer prompt cache store",
-                             link.rank)
-        if layers.uses_layers(host):
-            got = got + layers.restore(prompt_cache_size if reuse else 0,
-                                       store, link=link)
-        disk[:] = [key, got, store]
+        disk[:] = restore_at_load(host, link)
     host.after_bind = restore_disk
     host.load(path)
     if host.state != "ready":
