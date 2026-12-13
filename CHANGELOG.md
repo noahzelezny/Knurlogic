@@ -24,6 +24,10 @@
 * A saved prompt-cache entry (borrowed ones too) is read back only when a
   request continues it and it fits in the memory free at that moment;
   otherwise the request prefills, and the skip is logged.
+* A model folder with no drafting head uses the head beside another quant
+  of the same model in the same folder (same architecture and tokenizer),
+  and logs it: GLM-5.3-Flash's sk4 requant shipped none, while its 2.7bpw
+  and 3.1bpw siblings carry the same one.
 
 ## 0.1.11
 

@@ -166,3 +166,27 @@ def test_a_listing_flags_mtp_only_where_a_head_will_load(tmp_path, mt,
     lines = {ln.split()[1]: ln for ln in text.splitlines()
              if ln.split()[1:2] in (["alone"], ["both"])}
     assert "[MTP]" not in lines["alone"] and "[MTP]" in lines["both"]
+
+
+def test_a_quant_with_no_head_uses_its_siblings(tmp_path, caplog):
+    """GLM-5.3-Flash's sk4 requant shipped no head; its 2.7bpw and 3.1bpw
+    siblings carry the same one. The head is the model's, so it is found
+    beside a sibling of the same model -- and never beside another model."""
+    cfg = {"model_type": "glm5_next", "num_hidden_layers": 45}
+    root = tmp_path / "models"
+    bare = _artifact(root / "m-sk4", cfg)
+    _artifact(root / "m-2.7bpw", cfg, head="mtp-head-q6.safetensors")
+    _artifact(root / "other", {**cfg, "num_hidden_layers": 46},
+              head="mtp-head-q6.safetensors")
+    for name in ("m-sk4", "m-2.7bpw", "other"):
+        (root / name / "tokenizer.json").write_text('{"model": {}}')
+    with caplog.at_level(logging.INFO, logger="knurlogic.engine.mtp"):
+        head = mtp.find_head(bare.path)
+    assert head is not None and head.path.parent.name == "m-2.7bpw"
+    assert "m-sk4 has none; using m-2.7bpw's" in caplog.text
+    assert fit.mtp_head_bytes(bare) == HEAD_BYTES
+    # a sibling with no tokenizer matches on its config alone: not enough
+    alone = _artifact(tmp_path / "solo" / "x", cfg)
+    (alone.path / "tokenizer.json").write_text('{"model": {}}')
+    _artifact(tmp_path / "solo" / "y", cfg, head="mtp-head-q6.safetensors")
+    assert mtp.find_head(alone.path) is None

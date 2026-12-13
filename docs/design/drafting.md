@@ -143,6 +143,14 @@ weights by that glob, so a file named `mtp-head-q6.safetensors` costs
 nothing until something asks for it -- and an index-only scan does not see
 it at all. Read the FILES, not the index.
 
+A rung with no sidecar uses one beside another rung of the same model in
+the same folder (`find_head` -> `_sibling_head`: the prompt cache's
+`quants.fingerprint`, architecture and tokenizer, and both folders need a
+tokenizer.json). The head reads the trunk's hidden states, which every
+quant of one model shares, and its drafts are verified, so a weaker match
+costs speed, never output. Measured: GLM-5.3-Flash's 2.7bpw and 3.1bpw
+sidecars are the same file; its sk4 requant shipped none (2026-12-13).
+
 ## src/knurlogic/engine/mtp/batch_generator.py
 
 

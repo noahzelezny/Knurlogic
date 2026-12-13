@@ -147,13 +147,51 @@ def unarmed_sidecars(path) -> dict:
 
 
 def find_head(path) -> Head | None:
-    """The drafting head beside this artifact that will really load.
+    """The drafting head that will really load for this artifact.
 
     The one place a head is chosen: binding, the launch banner, the
     resolver and the fit all ask here. Sidecars are tried by name; a block
     drafter's sidecar its config does not arm is skipped (logged), so the
-    one-token head beside it is taken."""
-    d = Path(path)
+    one-token head beside it is taken. With none beside it, the head beside
+    another quant of the same model in the same folder (_sibling_head)."""
+    return _head_in(Path(path)) or _sibling_head(Path(path))
+
+
+def _sibling_head(d: Path) -> Head | None:
+    """The head beside another quant of the model at `d`: a folder next to
+    it whose model is the same (prompt_cache.quants.fingerprint: text
+    architecture and tokenizer, never the quantization). A head reads the
+    trunk's hidden states, which every quant of one model shares; drafts
+    are verified, so a weaker match costs speed, never output. Measured:
+    GLM-5.3-Flash's 2.7bpw and 3.1bpw carry the same head file and its
+    sk4 requant none (2026-12-13). Both folders need a tokenizer.json, so
+    the match covers what the model reads and not a sparse config alone.
+    Siblings in name order; logged."""
+    from knurlogic.engine.prompt_cache.quants import fingerprint
+    if not (d / "tokenizer.json").is_file():
+        return None
+    try:
+        others = sorted(o for o in d.parent.iterdir()
+                        if o != d and o.is_dir() and any(o.glob(SIDECAR_GLOB)))
+    except OSError:
+        return None
+    if not others:
+        return None
+    mine = fingerprint(d)
+    if mine is None:
+        return None
+    for o in others:
+        if (o / "tokenizer.json").is_file() and fingerprint(o) == mine:
+            head = _head_in(o)
+            if head is not None:
+                log.info("drafting head: %s has none; using %s's (the same "
+                         "model)", d.name, o.name)
+                return head
+    return None
+
+
+def _head_in(d: Path) -> Head | None:
+    """The head among the sidecars in folder `d`, by find_head's rules."""
     skip = unarmed_sidecars(d)
     for f in sorted(d.glob(SIDECAR_GLOB)):
         if f.name in skip:
