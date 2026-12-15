@@ -37,6 +37,9 @@
   unless the request says `false`: GLM-5.3-Flash looped for 33k tokens of
   thinking under auto while the breaker, shipped since 0.1.10, waited to
   be asked for.
+* The loop breaker keeps 64,000 characters of thinking, not 8,000: three
+  copies of GLM-5.3-Flash's 24-line, 4,200-character loop never fit, and
+  59 verbatim copies went by without a nudge.
 
 ## 0.1.11
 

@@ -36,8 +36,11 @@ HALT_AFTER = 2
 THRESHOLD = 3
 MIN_BLOCK_CHARS = 40
 MAX_PERIOD_LINES = 40
-#: the thinking tail the monitor keeps (characters): 40 lines of a period
-WINDOW_CHARS = 8000
+#: the thinking tail the monitor keeps (characters): THRESHOLD copies of a
+#: long block. 8000 never held three copies of GLM-5.3-Flash's 24-line,
+#: 4210-character loop (Chuck PM step 597, 2026-12-15: 59 verbatim copies,
+#: no trip); replayed, any window from 13000 trips at the third copy
+WINDOW_CHARS = 64000
 
 
 @dataclass(frozen=True)

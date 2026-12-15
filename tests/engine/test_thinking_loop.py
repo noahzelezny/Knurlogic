@@ -64,6 +64,23 @@ def test_the_monitor_trips_once_then_latches_until_reset():
     assert m.hit is None and m.feed(LINE) is None
 
 
+def test_a_long_block_trips_at_its_third_copy():
+    """GLM-5.3-Flash looped on a 24-line, ~4200-character block; an 8000-
+    character window never held three copies (Chuck PM step 597, 59 of
+    them, no trip)."""
+    block = "".join(f"step {i}: weigh the plan against the brief, line by "
+                    f"line, and check every claim twice, then once more "
+                    f"against what the reviewer said last time ({i})\n"
+                    for i in range(24))
+    assert 3 * len(block) > 8000            # the old window held two
+    m = L.LoopMonitor()
+    text = "a fresh opening thought\n" + block * 3 + "x"
+    hit = None
+    for i in range(0, len(text), 12):
+        hit = m.feed(text[i:i + 12]) or hit
+    assert hit is not None and hit.period_lines == 24 and hit.repeats == 3
+
+
 def test_a_loop_is_nudged_and_the_nudge_streams_as_thinking():
     rep = {}
     st = _nudge(report=rep)
