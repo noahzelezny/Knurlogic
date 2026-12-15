@@ -126,6 +126,16 @@ def load(base: str) -> Probe | None:
                      points=int(d["points"]), auc=float(d["auc"]), risk=risk)
 
 
+def layers_read(path) -> list[int]:
+    """The trunk layers auto reads for the model at `path`: the probe's
+    and its runaway gate's, [] with no probe. A pipeline split's leader
+    must hold them, or auto's stop (or its gate) is off there."""
+    probe = load(base_of(path))
+    if probe is None:
+        return []
+    return sorted({probe.layer} | ({probe.risk.layer} if probe.risk else set()))
+
+
 def save(probe: Probe, p: Path | None = None) -> Path:
     """Write `probe` to `p` (default: this machine's fit for its base)."""
     p = p or path_of(probe.base)

@@ -128,7 +128,8 @@ def _byte_bounds(layer_bytes: list, weights: list, cap: list):
 
 
 def pipeline_shares(layer_bytes: list, ranks: list, other_bytes: int = 0,
-                    leader_bytes: int = 0, reserve: dict | None = None) -> dict:
+                    leader_bytes: int = 0, reserve: dict | None = None,
+                    leader_from: int | None = None) -> dict:
     """Which layers each rank holds.
 
     `layer_bytes`: bytes of each layer, in order. `ranks`: in rank order,
@@ -148,7 +149,12 @@ def pipeline_shares(layer_bytes: list, ranks: list, other_bytes: int = 0,
     than fits; `reserve` (fit_reserve) is what each rank also keeps free:
     the first request's transient and a minimum context's KV, so an uneven
     split respects what the fit check does; rank 0 holds the LAST run of
-    layers, rank N-1 the first.
+    layers, rank N-1 the first. `leader_from`: the first layer rank 0
+    must hold (the layers Thinking auto reads, engine/probe/store.
+    layers_read): the cut moves down to it when rank 0 has the room and
+    rank 1 keeps a layer, else stays and the reason says what auto loses
+    (GLM-5.3-Flash's runaway gate reads layer 20; a 23/22 split left it
+    on the M3 and the gate off, 2026-12-15).
 
     -> {"layers": [count per rank], "bounds": [(start, end) per rank],
         "bytes": [layer bytes per rank], "weights": [...], "reason": str}
@@ -204,6 +210,15 @@ def pipeline_shares(layer_bytes: list, ranks: list, other_bytes: int = 0,
     if alt is not None:
         bounds = alt
         counts = [b - a for a, b in bounds]
+    moved = _hold_from(bounds, layer_bytes, cap, leader_from)
+    note = ""
+    if moved is not None:
+        bounds = moved
+        counts = [b - a for a, b in bounds]
+    elif leader_from is not None and n > 1 and bounds[0][0] > leader_from:
+        note = (f"; rank 0 has no room for layer {leader_from}, which "
+                f"Thinking auto reads: its stop or runaway gate is off on "
+                f"this split")
     got = [sum(layer_bytes[a:b]) for a, b in bounds]
     over = [i for i in range(n) if got[i] > cap[i]]
     if over:
@@ -220,9 +235,22 @@ def pipeline_shares(layer_bytes: list, ranks: list, other_bytes: int = 0,
         f"{bounds[i][1] - 1}, {got[i] / fit.GIB:.1f} of {cap[i] / fit.GIB:.1f} GiB"
         f", leaves {(wss[i] - held[i] - got[i]) / fit.GIB:.1f} GiB"
         + (f", {float(bws[i]):g} GB/s" if bws[i] else "") + ")"
-        for i in range(n)) + "; rank 0 holds the last layers and samples")
+        for i in range(n)) + "; rank 0 holds the last layers and samples"
+        + note)
     return {"layers": counts, "bounds": [tuple(b) for b in bounds],
             "bytes": got, "weights": weights, "reason": reason}
+
+
+def _hold_from(bounds: list, layer_bytes: list, cap: list,
+               first: int | None) -> list | None:
+    """`bounds` with rank 0's run starting at `first`, taken from rank 1's
+    end; None when nothing moves (no layer named, rank 0 holds it already,
+    rank 1 would be left empty, or rank 0 has no room for it)."""
+    if first is None or len(bounds) < 2 or bounds[0][0] <= first:
+        return None
+    if first <= bounds[1][0] or sum(layer_bytes[first:bounds[0][1]]) > cap[0]:
+        return None
+    return [(first, bounds[0][1]), (bounds[1][0], first), *bounds[2:]]
 
 
 def pipeline_layer_bytes(artifact: Artifact) -> tuple:

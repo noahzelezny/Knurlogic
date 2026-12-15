@@ -28,6 +28,11 @@
   of the same model in the same folder (same architecture and tokenizer),
   and logs it: GLM-5.3-Flash's sk4 requant shipped none, while its 2.7bpw
   and 3.1bpw siblings carry the same one.
+* A pipeline split keeps the layers Thinking auto reads (its probe's and
+  its runaway gate's) on the leading machine when it has the room: a
+  23/22 GLM-5.3-Flash split had put the gate's layer 20 on the follower,
+  which switched the gate off. Where there is no room, the placement says
+  auto's stop or runaway gate is off.
 
 ## 0.1.11
 

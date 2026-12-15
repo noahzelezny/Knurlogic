@@ -21,12 +21,18 @@ def shape_of(path: str, world: int, split: str,
     """What placement needs of an artifact, read off its headers.
     `vision`: KNURLOGIC_VISION; off, rank 0 holds no tower. `mtp`:
     KNURLOGIC_MTP; off, rank 0 holds no head."""
+    from knurlogic.engine.probe import store as probes
     from knurlogic.tuning import fit, pipeline_split, tensor_split
     a = Artifact.load(path)
     if split == "pipeline":
         per, other = pipeline_split.pipeline_layer_bytes(a)
         refusals = pipeline_split.pipeline_refusals(a.raw_config, world)
+        try:
+            read = probes.layers_read(path)
+        except (OSError, ValueError, KeyError):  # no probe: nothing to hold
+            read = []
         return {"layer_bytes": per, "other_bytes": other,
+                "leader_from": read[0] if read else None,
                 "leader_bytes": pipeline_split.leader_bytes(a, vision=vision, mtp=mtp),
                 "reserve": fit.fit_reserve(a.raw_config),
                 "tensor_per_rank_bytes": 0, "refusals": refusals}
@@ -44,7 +50,8 @@ def placement(machines: list, shape: dict, split: str,
     "working_set_bytes", "available_bytes"?, "bandwidth_gbs", "links"}];
     `shape`: the artifact's {"layer_bytes", "other_bytes", "leader_bytes"
     (rank 0's alone: the MTP head and the vision tower),
-    "tensor_per_rank_bytes", "refusals"}. Pure: the same inputs give the
+    "tensor_per_rank_bytes", "refusals", "leader_from"? (the first layer
+    rank 0 must hold: auto's probe and gate)}. Pure: the same inputs give the
     same answer on every page.
     -> {"order": [names], "leader", "split", "shares": [{"rank", "machine",
         "bytes", "layers"?, "bounds"?}], "layers": [counts] | [],
@@ -89,15 +96,17 @@ def placement(machines: list, shape: dict, split: str,
              for nm in names]
     layers, other = list(shape["layer_bytes"]), int(shape.get("other_bytes") or 0)
     try:
-        sh = pipeline_split.pipeline_shares(layers, ranks, other, lead,
-                                            reserve=shape.get("reserve"))
+        sh = pipeline_split.pipeline_shares(
+            layers, ranks, other, lead, reserve=shape.get("reserve"),
+            leader_from=shape.get("leader_from"))
     except ValueError:
         if not shape.get("reserve"):
             raise
         # the layers fit with only the step margin kept free: the fit
         # line is the step margin (fit.single_fit_check), so it fits
-        sh = pipeline_split.pipeline_shares(layers, ranks, other, lead,
-                                            reserve=None)
+        sh = pipeline_split.pipeline_shares(
+            layers, ranks, other, lead, reserve=None,
+            leader_from=shape.get("leader_from"))
     shares = [{"rank": r, "machine": nm,
                "bytes": fit.rank_share_bytes(shape, r, sh["layers"]),
                "layers": sh["layers"][r], "bounds": list(sh["bounds"][r])}

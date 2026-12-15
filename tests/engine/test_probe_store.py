@@ -97,3 +97,15 @@ def test_the_glm_probe_ships_its_runaway_gate(tmp_path, monkeypatch):
     assert q is not None and q.risk is not None
     assert q.risk.layer == 20 and q.risk.w.shape == (4096,)
     assert q.risk.threshold == -1.603
+
+
+def test_the_layers_auto_reads_are_the_probes_and_its_gates(tmp_path,
+                                                            monkeypatch):
+    monkeypatch.setenv("KNURLOGIC_HOME", str(tmp_path / "home"))
+    a = _artifact(tmp_path / "toy-q4")
+    assert store.layers_read(a) == []
+    r = store.Risk(layer=1, w=np.ones(8, dtype=np.float32), b=0.0,
+                   threshold=0.0, max_defer=1, max_extra=1)
+    store.save(store.Probe(base=store.base_of(a), layer=3, mean=np.zeros(8),
+                           scale=np.ones(8), w=np.ones(8), b=0.0, risk=r))
+    assert store.layers_read(a) == [1, 3]

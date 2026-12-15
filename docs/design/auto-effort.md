@@ -564,9 +564,11 @@ data that threshold defers about 20 % of stops and catches about 41 % of
 the runaways. It ships in GLM's probe file (`risk_*` keys; `store.Risk`),
 so it is on wherever that probe is and nowhere else. Every check is in
 `usage.knurlogic.thinking.auto`: `risk_threshold`, `deferrals`, and
-`risk_checks` [{at_token, logit, deferred}]. On a pipeline split whose
-rank 0 does not hold layer 20 (GLM over two Macs: rank 0 holds [21, 45))
-the gate is off and the stop is as before.
+`risk_checks` [{at_token, logit, deferred}]. A pipeline split's cut keeps
+the layers auto reads on rank 0 when it has the room (`store.layers_read`,
+`pipeline_split.pipeline_shares(leader_from=)`, 2026-12-15: a 23/22 GLM
+split had left layer 20 on the M3); where it has not, the placement's
+reason says so, the gate is off and the stop is as before.
 
 Not yet proven in serving: VQ Lab's paired reruns (same seeds, gate on
 against gate off) decide whether it stays.

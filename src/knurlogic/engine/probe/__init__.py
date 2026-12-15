@@ -8,7 +8,8 @@ across VQ-3.4/3.8/5.4 and 8-bit); its threshold is the effort knob.
 Design and measurements: docs/design/auto-effort.md.
 
   store.py     a probe file: weights, normalisation, layer, threshold; where
-               it lives (one per base model) and the model's auto state
+               it lives (one per base model), the layers auto reads and the
+               model's auto state
   tap.py       read one layer's output during decoding; score a batch
   stop.py      the logits processor that closes the think block (a
                runaway gate may defer it), and the think-block tracking
