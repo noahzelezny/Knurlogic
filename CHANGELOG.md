@@ -33,6 +33,10 @@
   23/22 GLM-5.3-Flash split had put the gate's layer 20 on the follower,
   which switched the gate off. Where there is no room, the placement says
   auto's stop or runaway gate is off.
+* Thinking auto turns the thinking-loop breaker (`reasoning_loop`) on
+  unless the request says `false`: GLM-5.3-Flash looped for 33k tokens of
+  thinking under auto while the breaker, shipped since 0.1.10, waited to
+  be asked for.
 
 ## 0.1.11
 

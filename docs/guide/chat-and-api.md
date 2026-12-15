@@ -189,7 +189,9 @@ fields are passed on.
 thinking for a block of lines repeated verbatim three times back to back.
 On a loop the server writes the nudge into the thinking, where it streams
 as reasoning and stays in what the client keeps; after `halt_after` nudges
-the next loop ends the thinking instead. Off unless asked. What it did is
+the next loop ends the thinking instead. On with Thinking auto (say
+`reasoning_loop: false` to turn it off there); otherwise off unless asked.
+What it did is
 in `usage.knurlogic.thinking.loop`: `nudges`, `halted`, and each loop's
 `at_token`, `repeats` and `period_lines`.
 

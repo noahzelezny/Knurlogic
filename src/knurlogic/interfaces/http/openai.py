@@ -248,7 +248,7 @@ def build_job(body: dict, *, chat: bool, translate: Callable | None = None,
         # the probe stops this request's thinking (engine/probe/stop);
         # what it did lands in usage.knurlogic.thinking.auto
         job.auto = {"report": auto}
-    loop = _reasoning_loop(body)
+    loop = _reasoning_loop(body, auto=auto is not None)
     if loop is not None:
         # what it did lands in usage.knurlogic.thinking.loop
         report: dict = {}
@@ -257,12 +257,18 @@ def build_job(body: dict, *, chat: bool, translate: Callable | None = None,
     return job, ctx
 
 
-def _reasoning_loop(body: dict) -> dict | None:
+def _reasoning_loop(body: dict, auto: bool = False) -> dict | None:
     """The request's `reasoning_loop` (engine/runtime/thinking_loop), or
-    None; a 400 names what is wrong with it."""
+    None; a 400 names what is wrong with it. With Thinking auto it is on
+    unless the request says false (Noah, 2026-12-15: GLM-5.3-Flash looped
+    for 33k tokens of thinking under auto, the breaker shipped but unasked
+    for)."""
     from knurlogic.engine.runtime import thinking_loop
+    value = body.get("reasoning_loop")
+    if value is None and auto:
+        value = True
     try:
-        return thinking_loop.config(body.get("reasoning_loop"))
+        return thinking_loop.config(value)
     except ValueError as e:
         raise ApiError(400, str(e), param="reasoning_loop") from e
 

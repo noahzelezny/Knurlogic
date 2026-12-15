@@ -1,7 +1,8 @@
 """A thinking loop: verbatim repeats in a row's thinking, then a nudge out of
 it, then the think block's end.
 
-A request asks for it with `reasoning_loop` (docs/guide/chat-and-api.md).
+A request asks for it with `reasoning_loop`; Thinking auto turns it on
+unless the request says false (docs/guide/chat-and-api.md).
 While the row thinks, `LoopMonitor` watches the decoded text for a block of
 lines that repeats back to back; on a trip `LoopNudge` forces the nudge's tokens into
 the thinking, so they stream as reasoning and stay in the trace the client

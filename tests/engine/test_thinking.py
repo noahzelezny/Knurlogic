@@ -275,7 +275,9 @@ def test_auto_as_the_thinking_default_serves_a_silent_request(monkeypatch):
 
 def test_choosing_auto_says_it_learns_at_max_first(monkeypatch):
     from knurlogic.engine.model.loading import apply_live
-    monkeypatch.delenv(T.DEFAULT_ENV, raising=False)
+    # set first, so monkeypatch restores what apply_live writes
+    monkeypatch.setenv(T.DEFAULT_ENV, "model")
+    monkeypatch.delenv(T.DEFAULT_ENV)
     said = apply_live({T.DEFAULT_ENV: "auto"})[T.DEFAULT_ENV]
     assert said.startswith("applied") and "top level (max)" in said
 
@@ -285,7 +287,9 @@ def test_the_thinking_default_is_live_and_checked(monkeypatch):
 
     from knurlogic.engine.model.loading import apply_live
     from knurlogic.tuning import checks, knobs
-    monkeypatch.delenv(T.DEFAULT_ENV, raising=False)
+    # set first, so monkeypatch restores what apply_live writes
+    monkeypatch.setenv(T.DEFAULT_ENV, "model")
+    monkeypatch.delenv(T.DEFAULT_ENV)
     done = apply_live({T.DEFAULT_ENV: "high"})
     assert done[T.DEFAULT_ENV].startswith("applied")
     assert os.environ[T.DEFAULT_ENV] == "high"
@@ -394,6 +398,29 @@ def test_reasoning_loop_reaches_the_job_and_reports_in_usage():
     body = M.to_openai({"messages": msgs, "max_tokens": 8,
                         "reasoning_loop": {"halt_after": 1}})
     assert body["reasoning_loop"] == {"halt_after": 1}
+
+
+def test_thinking_auto_turns_the_loop_breaker_on_unless_told_not_to(
+        monkeypatch):
+    """GLM-5.3-Flash looped for 33k tokens of thinking under auto with the
+    breaker shipped but unasked for (Noah, 2026-12-15: on with auto)."""
+    from knurlogic.engine.probe import store
+    from knurlogic.engine.runtime import thinking_loop as L
+    from knurlogic.interfaces.http import openai as O
+    _serve(_Qwen38Tok())
+    monkeypatch.setitem(store.ACTIVE, "state", "ready")
+    msgs = [{"role": "user", "content": "hi"}]
+    job, ctx = O.build_job({"messages": msgs, "reasoning_effort": "auto"},
+                           chat=True, translate=T.translate)
+    assert job.loop is not None and job.loop["halt_after"] == L.HALT_AFTER
+    assert "loop" in ctx["thinking"]
+    job, _ = O.build_job({"messages": msgs, "reasoning_effort": "auto",
+                          "reasoning_loop": False},
+                         chat=True, translate=T.translate)
+    assert job.loop is None
+    job, _ = O.build_job({"messages": msgs, "reasoning_effort": "high"},
+                         chat=True, translate=T.translate)
+    assert job.loop is None
 
 # --- the probe on the REAL templates, through mlx-lm's own wrapper -----------------
 
