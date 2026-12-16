@@ -523,6 +523,12 @@ model's Thinking default.
   GLM at max, where no threshold kept the answers. Here "matches" is an
   integer compare; prose and agent turns need another compare.
 
+**On the server's log** (2026-12-16): every finished request that ran
+auto or the loop breaker logs one `thinking:` line (scheduler
+`_log_thinking`): stopped or not and at which token, the highest
+confidence over how many breaks read, deferrals, loop nudges. A client
+that drops `usage.knurlogic.thinking` (Chuck did) loses nothing.
+
 **On a split** (2026-11-15): a pipeline split stops on rank 0, which
 holds the last layers and is the only rank that samples (the followers
 take its tokens), when the probe's layer is one of rank 0's

@@ -1235,3 +1235,24 @@ def test_auto_stops_on_one_mac_and_a_pipeline_never_on_a_tensor_split(
         assert job.auto["stop"] is stop and stop.threshold == want
         assert stop.inside
         assert ("why" in job.auto["report"]) == (want is None)
+
+
+def test_a_finished_request_logs_what_auto_and_the_loop_breaker_did(caplog):
+    """The server's own log carries auto's outcome per request, whatever
+    the client keeps (Noah, 2026-12-16)."""
+    import logging
+    from types import SimpleNamespace
+
+    from knurlogic.engine.runtime import scheduler as S
+    job = SimpleNamespace(
+        auto={"report": {"stopped": True, "stopped_at_token": 812,
+                         "max_confidence": 0.9712, "breaks_read": 14,
+                         "deferrals": 1}},
+        loop={"report": {"nudges": 2, "halted": True}})
+    with caplog.at_level(logging.INFO, logger=S.logger.name):
+        S._log_thinking(job, 900)
+        S._log_thinking(SimpleNamespace(auto=None, loop=None), 5)
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines == ["thinking: 900 tokens; auto stopped at token 812, max "
+                     "confidence 0.971 over 14 breaks, 1 deferred; loop "
+                     "nudges 2, halted"]

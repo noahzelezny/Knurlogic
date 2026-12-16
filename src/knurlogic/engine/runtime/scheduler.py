@@ -227,6 +227,34 @@ def _uncached(segs, types, cached: int, lean: bool) -> tuple:
     return segs, types
 
 
+def _log_thinking(job: Job, tokens: int) -> None:
+    """One line per finished request that ran Thinking auto or the loop
+    breaker: what they did, so a run's auto behaviour is on the server's
+    own log whatever the client keeps (Noah, 2026-12-16: the more auto can
+    be developed the better; Chuck had dropped usage.knurlogic.thinking)."""
+    auto = (job.auto or {}).get("report")
+    loop = (job.loop or {}).get("report")
+    if not auto and not loop:
+        return
+    parts = [f"{tokens} tokens"]
+    if auto:
+        how = (f"stopped at token {auto.get('stopped_at_token')}"
+               if auto.get("stopped") else "never stopped")
+        mc = auto.get("max_confidence")
+        conf = "-" if mc is None else f"{mc:.3f}"
+        line = (f"auto {how}, max confidence {conf} over "
+                f"{auto.get('breaks_read', 0)} breaks")
+        if auto.get("deferrals"):
+            line += f", {auto['deferrals']} deferred"
+        if auto.get("why"):
+            line += f" ({auto['why']})"
+        parts.append(line)
+    if loop:
+        parts.append(f"loop nudges {loop.get('nudges', 0)}"
+                     + (", halted" if loop.get("halted") else ""))
+    logger.info("thinking: %s", "; ".join(parts))
+
+
 class Scheduler(MemoryGuard, PromptCacheCommands):
     def __init__(self, host, *, completion_batch_size: int = 32,
                  prefill_step_size: int = 2048, prompt_cache_size: int = 10,
@@ -1332,6 +1360,7 @@ class Scheduler(MemoryGuard, PromptCacheCommands):
         rid = getattr(row.job, "request_id", None)
         if rid:
             kn["request_id"] = rid
+        _log_thinking(row.job, usage.get("completion_tokens", 0))
         row.job.outbox.put(("done", usage))
 
     def _error(self, job: Job, err: BaseException) -> None:

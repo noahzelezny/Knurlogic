@@ -40,6 +40,9 @@
 * The loop breaker keeps 64,000 characters of thinking, not 8,000: three
   copies of GLM-5.3-Flash's 24-line, 4,200-character loop never fit, and
   59 verbatim copies went by without a nudge.
+* The server logs one line per finished request that ran Thinking auto or
+  the loop breaker: whether auto stopped and where, its highest confidence
+  over how many breaks, deferrals, and loop nudges.
 
 ## 0.1.11
 
