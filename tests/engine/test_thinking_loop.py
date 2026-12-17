@@ -81,6 +81,28 @@ def test_a_long_block_trips_at_its_third_copy():
     assert hit is not None and hit.period_lines == 24 and hit.repeats == 3
 
 
+def test_a_loop_of_any_period_trips_at_its_third_copy():
+    """No window and no period cap: GLM-5.3-Flash looped on 113 lines,
+    22953 characters, 69 copies over 5 hours, past a 64000-character
+    window (Chuck PM step 656)."""
+    block = "".join(f"line {i} of a long plan, restated word for word with "
+                    f"every option weighed again from the top ({i})\n"
+                    for i in range(150))
+    assert block.count("\n") > 40         # past the old 40-line period cap
+    m = L.LoopMonitor()
+    text = "an opening thought\n" + block * 2 + block[:-200]
+    for i in range(0, len(text), 50):
+        assert m.feed(text[i:i + 50]) is None   # two copies and a part
+    hit = m.feed(block[-200:] + "x")
+    assert hit is not None and hit.period_lines == 150 and hit.repeats == 3
+
+
+def test_a_split_rank_trips_on_text_not_on_a_process_seeded_hash():
+    m = L.LoopMonitor()
+    m.feed("a line long enough to anchor a period and pass the minimum\n" * 3)
+    assert m.hit is not None and isinstance(next(iter(m._seen)), str)
+
+
 def test_a_loop_is_nudged_and_the_nudge_streams_as_thinking():
     rep = {}
     st = _nudge(report=rep)

@@ -37,9 +37,11 @@
   unless the request says `false`: GLM-5.3-Flash looped for 33k tokens of
   thinking under auto while the breaker, shipped since 0.1.10, waited to
   be asked for.
-* The loop breaker keeps 64,000 characters of thinking, not 8,000: three
-  copies of GLM-5.3-Flash's 24-line, 4,200-character loop never fit, and
-  59 verbatim copies went by without a nudge.
+* The loop breaker catches a loop of any length at its third copy: it
+  keeps every line of the thinking, not an 8,000-character window, and
+  compares only the periods that end on an earlier copy of the newest
+  line. GLM-5.3-Flash had looped on a 24-line block for 59 copies, then on
+  a 113-line, 23,000-character block for 5 hours, without a nudge.
 * The server logs one line per finished request that ran Thinking auto or
   the loop breaker: whether auto stopped and where, its highest confidence
   over how many breaks, deferrals, and loop nudges.

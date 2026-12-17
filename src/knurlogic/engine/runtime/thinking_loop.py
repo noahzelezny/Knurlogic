@@ -35,12 +35,17 @@ HALT_AFTER = 2
 #: a 40-character span three times running; Scout's looping trace had ~15
 THRESHOLD = 3
 MIN_BLOCK_CHARS = 40
-MAX_PERIOD_LINES = 40
-#: the thinking tail the monitor keeps (characters): THRESHOLD copies of a
-#: long block. 8000 never held three copies of GLM-5.3-Flash's 24-line,
-#: 4210-character loop (Chuck PM step 597, 2026-12-15: 59 verbatim copies,
-#: no trip); replayed, any window from 13000 trips at the third copy
-WINDOW_CHARS = 64000
+#: no window and no period cap: a loop's period has no bound. Windows of
+#: 8000 and then 64000 characters each lost to a longer one -- GLM-5.3-
+#: Flash looped on 24 lines (4210 characters) for 59 copies, then on 113
+#: lines (22953 characters) for 69 copies over 5 hours (Chuck PM steps 597
+#: and 656, 2026-12-15/16). The monitor keeps every complete line of
+#: the thinking and checks only the periods that end on an earlier copy of
+#: the newest line (the most recent RECENT_COPIES of them)
+RECENT_COPIES = 16
+#: a line this short (stripped) is too common to anchor a period: a blank
+#: or "ok" recurs everywhere; the next substantive line checks the cycle
+MIN_ANCHOR_CHARS = 8
 
 
 @dataclass(frozen=True)
@@ -52,60 +57,93 @@ class LoopHit:
     period_lines: int
 
 
+def _tail_repeat(keys: list[str], sizes: list[int], periods,
+                 threshold: int,
+                 min_block_chars: int) -> tuple[int, int] | None:
+    """(period, copies) for the smallest of `periods` (in lines, ascending)
+    whose block repeats at least `threshold` times at the tail of `keys`
+    (the lines; `sizes` each line's stripped length), the block
+    holding `min_block_chars`; None when none does."""
+    n = len(keys)
+    for p in periods:
+        if p * threshold > n:
+            break
+        if sum(sizes[n - p:]) < min_block_chars:
+            continue
+        count, i = 1, n - p
+        while i - p >= 0 and keys[i - p:i] == keys[i:i + p]:
+            count += 1
+            i -= p
+        if count >= threshold:
+            return p, count
+    return None
+
+
 def trailing_repeat(lines: list[str], *, threshold: int = THRESHOLD,
-                    max_period_lines: int = MAX_PERIOD_LINES,
+                    max_period_lines: int | None = None,
                     min_block_chars: int = MIN_BLOCK_CHARS) -> LoopHit | None:
     """A LoopHit when the tail of `lines` is a block repeated at least
     `threshold` times verbatim. Smallest period first, so the unit found is
     the fundamental one; a block needs `min_block_chars` of non-whitespace,
     so blank lines or a short repeated token never trip it."""
     n = len(lines)
-    for p in range(1, min(max_period_lines, n // threshold) + 1):
-        block = lines[n - p:]
-        if len("\n".join(block).strip()) < min_block_chars:
-            continue
-        count, i = 0, n
-        while i - p >= 0 and lines[i - p:i] == block:
-            count += 1
-            i -= p
-        if count >= threshold:
-            return LoopHit("\n".join(block).strip("\n"), count, p)
-    return None
+    top = n // threshold if max_period_lines is None else \
+        min(max_period_lines, n // threshold)
+    got = _tail_repeat(lines, [len(x.strip()) for x in lines],
+                       range(1, top + 1), threshold, min_block_chars)
+    if got is None:
+        return None
+    p, count = got
+    return LoopHit("\n".join(lines[n - p:]).strip("\n"), count, p)
 
 
 class LoopMonitor:
     """Fed streamed thinking, it trips once a line-structured verbatim loop
-    forms, then latches until `reset`, so the caller acts once per loop."""
+    forms, then latches until `reset`, so the caller acts once per loop.
+    It keeps every complete line of the thinking and where each text
+    occurred, so a loop of any period is caught at its `threshold`-th
+    copy. Lines are compared as text, never by `hash()`: that is seeded per
+    process, and a split's ranks must trip alike."""
 
     def __init__(self, *, threshold: int = THRESHOLD,
-                 min_block_chars: int = MIN_BLOCK_CHARS,
-                 max_period_lines: int = MAX_PERIOD_LINES,
-                 window_chars: int = WINDOW_CHARS) -> None:
+                 min_block_chars: int = MIN_BLOCK_CHARS) -> None:
         self.threshold = max(2, threshold)
         self.min_block_chars = min_block_chars
-        self.max_period_lines = max_period_lines
-        self.window_chars = window_chars
-        self._buf = ""
-        self.hit: LoopHit | None = None
+        self.reset()
 
     def reset(self) -> None:
-        self._buf = ""
-        self.hit = None
+        self._partial = ""
+        self._lines: list[str] = []
+        self._sizes: list[int] = []
+        self._seen: dict[str, list[int]] = {}
+        self.hit: LoopHit | None = None
 
     def feed(self, chunk: str) -> LoopHit | None:
         if self.hit is not None or not chunk:
             return self.hit
-        self._buf = (self._buf + chunk)[-self.window_chars:]
-        if "\n" not in chunk:       # only a new complete line can match
-            return None
-        complete = self._buf.split("\n")[:-1]   # the line still forming
-        if len(complete) < self.threshold:
-            return None
-        self.hit = trailing_repeat(
-            complete, threshold=self.threshold,
-            max_period_lines=self.max_period_lines,
-            min_block_chars=self.min_block_chars)
+        *done, self._partial = (self._partial + chunk).split("\n")
+        for line in done:
+            self._add(line)
+            if self.hit is not None:
+                break
         return self.hit
+
+    def _add(self, line: str) -> None:
+        n = len(self._lines)
+        size = len(line.strip())
+        before = self._seen.setdefault(line, [])
+        periods = [n - j for j in reversed(before[-RECENT_COPIES:])]
+        self._lines.append(line)
+        self._sizes.append(size)
+        before.append(n)
+        if size < MIN_ANCHOR_CHARS or not periods:
+            return
+        got = _tail_repeat(self._lines, self._sizes, periods, self.threshold,
+                           self.min_block_chars)
+        if got is not None:
+            p, count = got
+            self.hit = LoopHit("\n".join(self._lines[-p:]).strip("\n"),
+                               count, p)
 
 
 def config(value: object) -> dict | None:
