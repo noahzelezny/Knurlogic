@@ -186,7 +186,9 @@ fields are passed on.
 ### Thinking loops
 
 `reasoning_loop: true` (or `{"nudge": "...", "halt_after": 2}`) watches the
-thinking for a block of lines repeated verbatim three times back to back.
+thinking for a block of lines repeated verbatim three times back to back,
+however long, or a piece of a line repeated three times over 200 characters
+or more in a line that never ends.
 On a loop the server writes the nudge into the thinking, where it streams
 as reasoning and stays in what the client keeps; after `halt_after` nudges
 the next loop ends the thinking instead. On with Thinking auto (say

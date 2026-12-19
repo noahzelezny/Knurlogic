@@ -97,6 +97,34 @@ def test_a_loop_of_any_period_trips_at_its_third_copy():
     assert hit is not None and hit.period_lines == 150 and hit.repeats == 3
 
 
+def test_a_loop_inside_one_line_that_never_ends_trips():
+    """A reviewer's thinking ran 1.8M characters with no newline: a
+    sentence repeated, then " already" ~100k times (Chuck request
+    3396cd6a4ba7, 2026-12-18)."""
+    sentence = ("Actually — hold on, that point was already settled earlier "
+                "in this transcript; applying it directly here. ")
+    for unit, copies in ((sentence, 3), (" already", 30)):
+        m = L.LoopMonitor()
+        # the line is rechecked every RECHECK_CHARS, so the stream runs a
+        # little past the third copy, as a looping model does
+        text = ("a first thought\nwhich then goes on: " + unit * copies
+                + unit[:L.RECHECK_CHARS])
+        hit = None
+        for i in range(0, len(text), 7):
+            hit = m.feed(text[i:i + 7]) or hit
+        assert hit is not None and hit.period_lines == 0
+        # the unit as found: the same cycle, from wherever it was entered
+        assert len(hit.block) == len(unit) and hit.block in unit * 2
+
+
+def test_a_long_line_with_no_repeat_does_not_trip():
+    words = " ".join(f"w{i}" for i in range(3000))
+    m = L.LoopMonitor()
+    for i in range(0, len(words), 7):
+        assert m.feed(words[i:i + 7]) is None
+    assert L.char_repeat("ab" * 50) is None      # 100 characters: too short
+
+
 def test_a_split_rank_trips_on_text_not_on_a_process_seeded_hash():
     m = L.LoopMonitor()
     m.feed("a line long enough to anchor a period and pass the minimum\n" * 3)

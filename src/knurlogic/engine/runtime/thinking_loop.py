@@ -4,7 +4,8 @@ it, then the think block's end.
 A request asks for it with `reasoning_loop`; Thinking auto turns it on
 unless the request says false (docs/guide/chat-and-api.md).
 While the row thinks, `LoopMonitor` watches the decoded text for a block of
-lines that repeats back to back; on a trip `LoopNudge` forces the nudge's tokens into
+lines that repeats back to back, or a unit repeating inside a line that
+does not end; on a trip `LoopNudge` forces the nudge's tokens into
 the thinking, so they stream as reasoning and stay in the trace the client
 keeps. After `halt_after` nudges, the next trip forces the think-end
 tokens instead. The detector is the one Chuck's agent harness reads
@@ -48,6 +49,20 @@ RECENT_COPIES = 16
 MIN_ANCHOR_CHARS = 8
 
 
+#: a loop inside one line that never ends (no newline for 1.8M characters:
+#: a sentence repeated, then " already" ~100k times; Chuck reviewer
+#: request 3396cd6a4ba7, 2026-12-18): the partial line's tail is checked
+#: for a unit repeated THRESHOLD times spanning at least MIN_SPAN_CHARS,
+#: the unit found as an earlier copy of the line's last ANCHOR_CHARS
+ANCHOR_CHARS = 32
+MIN_SPAN_CHARS = 200
+#: how far back in the line an earlier copy of the anchor is looked for:
+#: THRESHOLD copies of a unit this long
+MAX_UNIT_CHARS = 4000
+#: the line is rechecked each time it grows this much
+RECHECK_CHARS = 16
+
+
 @dataclass(frozen=True)
 class LoopHit:
     """A loop: one period of the repeat, its copies, its length in lines."""
@@ -79,6 +94,32 @@ def _tail_repeat(keys: list[str], sizes: list[int], periods,
     return None
 
 
+def char_repeat(text: str, *, threshold: int = THRESHOLD,
+                min_span: int = MIN_SPAN_CHARS) -> LoopHit | None:
+    """A LoopHit (period_lines 0) when the tail of `text`, one line, is a
+    unit repeated at least `threshold` times back to back over at least
+    `min_span` characters. Units are found as the distances back to
+    earlier copies of the last ANCHOR_CHARS, nearest first."""
+    n = len(text)
+    if n < min_span:
+        return None
+    anchor = text[-ANCHOR_CHARS:]
+    lo = max(0, n - MAX_UNIT_CHARS - len(anchor))
+    at = text.rfind(anchor, lo, n - 1)
+    while at >= 0:
+        u = n - len(anchor) - at
+        if u * threshold <= n:
+            unit = text[n - u:]
+            count, i = 1, n - u
+            while i - u >= 0 and text[i - u:i] == unit:
+                count += 1
+                i -= u
+            if count >= threshold and count * u >= min_span:
+                return LoopHit(unit, count, 0)
+        at = text.rfind(anchor, lo, at + len(anchor) - 1)
+    return None
+
+
 def trailing_repeat(lines: list[str], *, threshold: int = THRESHOLD,
                     max_period_lines: int | None = None,
                     min_block_chars: int = MIN_BLOCK_CHARS) -> LoopHit | None:
@@ -102,7 +143,8 @@ class LoopMonitor:
     forms, then latches until `reset`, so the caller acts once per loop.
     It keeps every complete line of the thinking and where each text
     occurred, so a loop of any period is caught at its `threshold`-th
-    copy. Lines are compared as text, never by `hash()`: that is seeded per
+    copy; the line still forming is checked for a repeat inside it
+    (`char_repeat`). Lines are compared as text, never by `hash()`: that is seeded per
     process, and a split's ranks must trip alike."""
 
     def __init__(self, *, threshold: int = THRESHOLD,
@@ -113,6 +155,8 @@ class LoopMonitor:
 
     def reset(self) -> None:
         self._partial = ""
+        #: the partial line's length at its last within-line check
+        self._checked = 0
         self._lines: list[str] = []
         self._sizes: list[int] = []
         self._seen: dict[str, list[int]] = {}
@@ -125,7 +169,12 @@ class LoopMonitor:
         for line in done:
             self._add(line)
             if self.hit is not None:
-                break
+                return self.hit
+        if done:
+            self._checked = 0
+        if len(self._partial) - self._checked >= RECHECK_CHARS:
+            self._checked = len(self._partial)
+            self.hit = char_repeat(self._partial, threshold=self.threshold)
         return self.hit
 
     def _add(self, line: str) -> None:

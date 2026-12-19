@@ -41,7 +41,10 @@
   keeps every line of the thinking, not an 8,000-character window, and
   compares only the periods that end on an earlier copy of the newest
   line. GLM-5.3-Flash had looped on a 24-line block for 59 copies, then on
-  a 113-line, 23,000-character block for 5 hours, without a nudge.
+  a 113-line, 23,000-character block for 5 hours, without a nudge. A
+  loop inside one line that never ends trips too (a unit repeated three
+  times over at least 200 characters): a reviewer had looped for 4 hours
+  on a sentence, then on " already", with no newline after one nudge.
 * The server logs one line per finished request that ran Thinking auto or
   the loop breaker: whether auto stopped and where, its highest confidence
   over how many breaks, deferrals, and loop nudges.
