@@ -63,7 +63,8 @@ Measured on Nano (M3 Ultra, 2026-12-24, three prompts of 300 tokens, served):
 one draft a step, 66% accepted, 37-39 tok/s, 51 over three rows; three a
 step, the maker's depth and this family's default (`chain` in the manifest),
 43-46 and 62. The prompt chunk also differed between the two runs (512, 2048).
-Drafting off was not timed on its own; Flash is not measured.
+One request with drafting off: 35-39 tok/s, against 44-57 at three a step on
+the same five prompts. Flash is not measured.
 
 ## src/knurlogic/engine/families/qwen/heads/qwen35.py
 

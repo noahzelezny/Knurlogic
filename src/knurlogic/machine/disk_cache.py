@@ -1,12 +1,13 @@
 """A small JSON cache in <cache_dir>, {key: [stamp, value]}, so a page or
 serve start does not redo work whose inputs have not changed.
 
-Loaded once per process (per cache dir); new entries are written once,
-after a short quiet spell (a /models.json build writes once, not per model),
-by temp file + rename -- page and serve may both write, last writer wins and
-the entries are idempotent. A corrupt or unreadable file is ignored, with
-one log line. Keys
-are paths: a flush prunes the ones that no longer exist."""
+Loaded once per process (per cache dir), and again when another process has
+written it since: a page shows what the servers it started measure. New
+entries are written once, after a short quiet spell (a /models.json build
+writes once, not per model), by temp file + rename -- page and serve may both
+write, last writer wins and the entries are idempotent. A corrupt or
+unreadable file is ignored, with one log line. Keys are paths: a flush prunes
+the ones that no longer exist."""
 import logging
 import threading
 from pathlib import Path
@@ -19,12 +20,23 @@ logger = logging.getLogger(__name__)
 DELAY = 1.0
 
 
+def _stamp(f: Path | None) -> tuple | None:
+    """What tells one writing of `f` from the next; None: no file."""
+    try:
+        st = f.stat() if f is not None else None
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_ino) if st else None
+
+
 class DiskCache:
     def __init__(self, name: str, valid=lambda v: True):
         self.name = name
         #: what a loaded entry's value must satisfy to be kept
         self.valid = valid
         self.file: Path | None = None
+        #: the file's (mtime, inode) when last read or written here
+        self.seen: tuple | None = None
         self.data: dict = {}
         self.timer: threading.Timer | None = None
         self.dirty = False
@@ -43,7 +55,9 @@ class DiskCache:
     def _live(self) -> dict:
         """The live dict; call with the lock held."""
         f = self.path()
-        if self.file != f:
+        # with entries of our own not written yet, those are kept instead
+        if self.file != f or (not self.dirty and self.seen != _stamp(f)):
+            self.seen = _stamp(f)
             doc = files.read_json(f) if f is not None else None
             if not isinstance(doc, dict):
                 if f is not None and f.exists():
@@ -90,6 +104,8 @@ class DiskCache:
                 del snap[k]
         try:
             files.write_json(f, snap)
+            with self.lock:
+                self.seen = _stamp(f)
         except OSError:
             with self.lock:
                 self.dirty = True       # atexit tries again

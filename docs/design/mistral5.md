@@ -98,12 +98,14 @@ Upstream's module names, kept:
   58.9 GiB held; text, low / high / max, two tool calls in a turn and their
   results, one and two images, facts found in prompts of 2.5k, 11k and 30k
   tokens, the same text again from the prompt cache. 43-46 tok/s alone, 62
-  over three rows, prompts read at 881 tok/s. Loading takes 2 minutes, the
-  speed of the disk it was on.
+  over three rows, prompts read at 881 tok/s. Loading took 30 s to 2 minutes
+  from the same disk. Drafting changes no token: five greedy replies of 256,
+  one crossing 2048 tokens of context, equal the undrafted ones, and blocks of
+  2 and 4 give the logits of single steps bit for bit.
 
 ## What knurlogic lacks
-- Flash on real weights. Nano: drafts checked bit for bit against plain
-  decoding, the pipeline split, and the memory of a full-size image.
+- Flash on real weights. Nano: the pipeline split, and the memory of a
+  full-size image.
 - The audit's open choices D2 to D4.
 - Tensor split: planned in mistral5-split.md, refused by name. Its VQ rules
   too (`tuning/tensor_split` matches gate/up/down names; fc1 cuts output rows,
