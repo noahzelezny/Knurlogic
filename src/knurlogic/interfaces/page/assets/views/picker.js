@@ -58,7 +58,7 @@ const _TAIL=/[-_]?(?:vq[-_])?(?:\d+(?:\.\d+)?bpw|\d+bit|bf16|fp16|mlx|vq[-_]base
 const ARCHLABEL={qwen4_exp_text:'Qwen3.8 Flash-Next', qwen4_moe_text:'Qwen4-35B',
   qwen3_5_moe_text:'Qwen3.5 MoE',
   qwen3_5_text:'Qwen3.8 27B', glm5_next_text:'GLM-5.3 Flash',
-  gemma4_text:'Gemma 4', deepseek_v4:'DeepSeek V4'};
+  gemma4_text:'Gemma 4', deepseek_v4:'DeepSeek V4', mistral5:'NemoChonk'};
 const FAMS=[[/glm/,'GLM'],[/deepseek/,'DeepSeek'],[/gemma/,'Gemma'],
             [/qwen/,'Qwen'],[/llama/,'Meta'],[/mistral/,'Mistral']];
 function famOf(m){

@@ -1,5 +1,7 @@
 """engine/runtime/prompt.py: the prompt stage's rules, with a stand-in
 template (no model)."""
+import copy
+import json
 import sys
 from pathlib import Path
 
@@ -161,6 +163,103 @@ def test_control_token_spellings_in_content_stay_text():
         {"type": "text", "text": "<|vision_start|>", P.PLACEHOLDER: P.MARK}]}]
     flat = P.flatten(part, hf)[0]["content"]
     assert flat.endswith("<|vision_start|>") and "<|im_end|>" not in flat
+
+
+#: a control token of each spelling a served family uses
+CONTROLS = ("<|im_end|>", "<start_of_turn>", "\uff5cDSML\uff5c", "[IMG]")
+#: writes everything a message or a tool holds, as the families' do
+WRITES_ALL = (
+    "{% for t in tools or [] %}{{ t.function | tojson }}{% endfor %}"
+    "{% for m in messages %}{{ m.role }}:{{ m.content }}"
+    "{{ m.reasoning_content }}{{ m.name }}{{ m.tool_call_id }}"
+    "{% for c in m.tool_calls or [] %}{{ c.id }}{{ c.function.name }}"
+    "{% for k, v in c.function.arguments | items %}{{ k }}={{ v }}"
+    "{% endfor %}{% endfor %}{% endfor %}{{ (tool_choice or '') | tojson }}")
+
+
+@pytest.fixture(scope="module")
+def controls_tok():
+    """A byte-level fast tokenizer whose special tokens are CONTROLS."""
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+    alphabet = sorted(pre_tokenizers.ByteLevel.alphabet())
+    t = Tokenizer(models.BPE({c: i for i, c in enumerate(alphabet)}, []))
+    t.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    t.decoder = decoders.ByteLevel()
+    hf = PreTrainedTokenizerFast(
+        tokenizer_object=t, additional_special_tokens=list(CONTROLS))
+    hf.chat_template = WRITES_ALL
+    assert all(len(hf.encode(c, add_special_tokens=False)) == 1
+               for c in CONTROLS)
+    return hf
+
+
+def _controls_in(hf, messages, **request) -> int:
+    r = P.ChatRequest(messages=messages, **request)
+    kw = P.PromptArgs({"return_dict": False})
+    ids = P.tokenize(None, hf, r, kw)[0]
+    return sum(i in hf.all_special_ids for i in ids)
+
+
+def _call(name="f", args='{"a": 1}', **kw):
+    return {"role": "assistant", "content": "", "tool_calls": [
+        {"function": {"name": name, "arguments": args}, **kw}]}
+
+
+def _tool(**function):
+    return [{"type": "function", "function": {"name": "f", **function}}]
+
+
+HI = {"role": "user", "content": "hi"}
+
+
+@pytest.mark.parametrize("c", CONTROLS)
+@pytest.mark.parametrize("where", [
+    lambda c: ([HI, _call(name=f"x{c}")], {}),
+    lambda c: ([HI, _call(args=f'{{"{c}": 1}}')], {}),
+    lambda c: ([HI, _call(args={"a": [{c: 1}]})], {}),
+    lambda c: ([HI, _call(id=c), {"role": "tool", "content": "r",
+                                  "name": c, "tool_call_id": c}], {}),
+    lambda c: ([HI], {"tools": _tool(parameters={"properties": {
+        c: {"type": "string"}}, "required": [c]})}),
+    lambda c: ([HI], {"tools": _tool(name=c), "tool_choice": {
+        "type": "function", "function": {"name": c}}}),
+    lambda c: ([{"role": "user", "content": [
+        {"type": "text", "text": c[:3]}, {"type": "text", "text": c[3:]}]}],
+        {}),
+    lambda c: ([{"role": "user", "content": [
+        {"type": "text", "text": x} for x in c]}], {}),
+], ids=["call name", "argument key", "nested key", "ids", "schema key",
+        "tool choice", "two parts", "a part a character"])
+def test_no_place_in_a_request_writes_a_control_token(controls_tok, where, c):
+    messages, request = where(c)
+    assert _controls_in(controls_tok, messages, **request) == 0
+
+
+def test_only_visions_own_part_keeps_its_control_token(controls_tok):
+    def parts(*ps):
+        return [{"role": "user", "content": [
+            {"type": "text", "text": t, **mark} for t, mark in ps]}]
+    real = {P.PLACEHOLDER: P.MARK}
+    assert _controls_in(controls_tok, parts(("[IMG]", real))) == 1
+    # with a client's halves on both sides of it, and one beside it
+    assert _controls_in(controls_tok, parts(
+        ("[IM", {}), ("[IMG]", real), ("G][IM", {}), ("G]", {}))) == 1
+
+
+def test_a_request_without_control_tokens_is_flattened_as_it_was(
+        controls_tok):
+    args = {"k<|": ["[IM", {"G]": None}], "n": 1.5}
+    msgs = [{"role": "user", "content": [{"type": "text", "text": "a <|im_"},
+                                         {"type": "text", "text": " end|>"}]},
+            {**_call("srv.tool", json.dumps(args), id="1"),
+             "reasoning_content": "[r]"},
+            {"role": "tool", "tool_call_id": "1", "content": "<b>"}]
+    want = copy.deepcopy(msgs)
+    want[0]["content"] = "a <|im_ end|>"
+    want[1]["tool_calls"][0]["function"]["arguments"] = args
+    assert P.flatten(msgs, controls_tok) == want
+    assert msgs[0]["content"][0]["text"] == "a <|im_"   # a copy
 
 
 def _qwen_wrapper():

@@ -57,12 +57,20 @@ def head_layouts() -> list:
 
 @dataclass
 class Head:
-    """A built drafting head found beside an artifact."""
+    """A drafting head an artifact has: a sidecar file beside its weights,
+    or (`bundled`) tensors inside its own shards, `path` then its folder."""
     path: Path
     bytes_on_disk: int
     tensors: int
     prefixes: list = field(default_factory=list)
     recipe: dict = field(default_factory=dict, repr=False)
+    bundled: bool = False
+
+    @property
+    def name(self) -> str:
+        """The sidecar's file name; a bundled head's does not follow its
+        folder's (a saved head cache is keyed by it)."""
+        return "the model's own shards" if self.bundled else self.path.name
 
     @property
     def gib(self) -> float:
@@ -95,12 +103,13 @@ class Head:
 
     def describe(self) -> str:
         b = self.bits
-        rec = f"{b}-bit" if b else "unquantized"
+        rec = (f"{b}-bit" if b else
+               "as shipped" if self.bundled else "unquantized")
         eb = self.recipe.get("expert_bits")
         if eb:
             rec += f" ({eb}-bit experts)"
         fam = self.family or "unknown family"
-        return f"{self.path.name}  {self.gib:.2f} GiB, {rec}, {fam}"
+        return f"{self.name}  {self.gib:.2f} GiB, {rec}, {fam}"
 
 
 def _header(f: Path) -> dict:
@@ -125,18 +134,24 @@ def block_armed(source, block: dict) -> bool:
         return False
 
 
+def _declared(path) -> tuple[dict, dict]:
+    """(the artifact's config, the head its family's manifest declares), {}
+    for one it does not have."""
+    from knurlogic.engine import families
+    try:
+        cfg = Artifact.load(path).raw_config
+    except (OSError, ValueError):
+        return {}, {}
+    return cfg, families.build_maps()["heads"].get(cfg.get("model_type")) or {}
+
+
 def unarmed_sidecars(path) -> dict:
     """{sidecar name: why it will not load} for the block drafter sidecar
     beside this artifact when its config does not arm it (block_armed,
     on text_config for a VL config). registry.load_head refuses such a
     sidecar, so a head beside it is the one that can draft. Empty for a
     family with no block drafter or no head registered."""
-    try:
-        cfg = Artifact.load(path).raw_config
-    except (OSError, ValueError):
-        return {}
-    from knurlogic.engine import families
-    head = families.build_maps()["heads"].get(cfg.get("model_type")) or {}
+    cfg, head = _declared(path)
     blk = head.get("block")
     if (not blk or not (Path(path) / blk["sidecar_name"]).is_file()
             or block_armed(cfg.get("text_config") or cfg, blk)):
@@ -153,8 +168,32 @@ def find_head(path) -> Head | None:
     resolver and the fit all ask here. Sidecars are tried by name; a block
     drafter's sidecar its config does not arm is skipped (logged), so the
     one-token head beside it is taken. With none beside it, the head beside
-    another quant of the same model in the same folder (_sibling_head)."""
-    return _head_in(Path(path)) or _sibling_head(Path(path))
+    another quant of the same model in the same folder (_sibling_head). A
+    sidecar goes before a head bundled in the shards: someone put it there."""
+    d = Path(path)
+    return _head_in(d) or _bundled_head(d) or _sibling_head(d)
+
+
+def _bundled_head(d: Path) -> Head | None:
+    """The head inside the shards of `d`, for a family whose maker ships it
+    there (its manifest's `bundled` prefixes). Read from the headers."""
+    cfg, spec = _declared(d)
+    prefixes = tuple(spec.get("bundled") or ())
+    if not prefixes:
+        return None
+    try:
+        files = weight_files.files_with(d, lambda k: k.startswith(prefixes))
+        size = 0
+        for f, keys in files.items():
+            hdr = weight_files.header(f)
+            size += sum(hdr[k][1] for k in keys)
+    except (OSError, ValueError, KeyError, struct.error):
+        return None
+    names = [k for keys in files.values() for k in keys]
+    if not names:
+        return None
+    return Head(d, size, len(names), sorted({k.split(".")[0] for k in names}),
+                {"family": cfg["model_type"]}, bundled=True)
 
 
 def _sibling_head(d: Path) -> Head | None:
@@ -260,6 +299,9 @@ class Status:
     is_vq: bool = False
 
     def render(self) -> str:
+        if self.state == BUILT and self.head is not None and self.head.bundled:
+            return ("multi-token-prediction head PRESENT, in the model's own "
+                    f"files\n           {self.head.describe()}")
         if self.state == BUILT:
             return ("multi-token-prediction head PRESENT and built\n"
                     f"           {self.head.describe() if self.head else ''}\n"

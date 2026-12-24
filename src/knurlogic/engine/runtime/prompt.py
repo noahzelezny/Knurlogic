@@ -112,25 +112,44 @@ def control_strings(tokenizer) -> re.Pattern | None:
     return pat
 
 
-def neutralize(text: str, pattern, keep=()) -> str:
+def neutralize(text: str, pattern, keep=(), real=()) -> str:
     """Control-token spellings in `text` made plain text: a zero-width space
     after the first character. The model reads the same characters; the
     tokenizer no longer matches the control token. `keep`: spellings left
-    as they are."""
+    as they are; `real`: (start, end) spans of `text` whose control tokens
+    are meant."""
     if pattern is None or not text:
         return text
-    return pattern.sub(lambda m: m[0] if m[0] in keep
-                       else m[0][0] + _ZWSP + m[0][1:], text)
+    return pattern.sub(
+        lambda m: m[0] if m[0] in keep
+        or any(a <= m.start() and m.end() <= b for a, b in real)
+        else m[0][0] + _ZWSP + m[0][1:], text)
 
 
-def _neutralize_values(v, pattern):
+def _neutralize_all(v, pattern):
+    """A JSON value with every string in it neutralized, its keys too: a
+    template writes an argument's name and a schema's property names."""
     if isinstance(v, str):
         return neutralize(v, pattern)
     if isinstance(v, dict):
-        return {k: _neutralize_values(x, pattern) for k, x in v.items()}
+        return {neutralize(k, pattern) if isinstance(k, str) else k:
+                _neutralize_all(x, pattern) for k, x in v.items()}
     if isinstance(v, list):
-        return [_neutralize_values(x, pattern) for x in v]
+        return [_neutralize_all(x, pattern) for x in v]
     return v
+
+
+def _join_parts(parts: list, sep: str, pattern, keep=()) -> str:
+    """Text parts as one string, neutralized after the join: two parts can
+    spell a control token that neither holds. Vision's placeholders stay."""
+    text, real = "", []
+    for i, p in enumerate(parts):
+        text += sep if i else ""
+        start = len(text)
+        text += p.get("text", "")
+        if p.get(PLACEHOLDER) is MARK:
+            real.append((start, len(text)))
+    return neutralize(text, pattern, keep, real)
 
 
 def part_separator(tokenizer, role: str | None = None) -> str:
@@ -164,9 +183,10 @@ def flatten(messages: list[dict], tokenizer=None,
     already placeholders by now) and tool-call arguments decoded, which is
     what chat templates expect. Parts are joined with "", or with what the
     template's maker joins them with for the message's role
-    (`part_separator`), or with `sep`. Content
-    and tool-call arguments are neutralized (control_strings): only the
-    template and vision's placeholders write control tokens."""
+    (`part_separator`), or with `sep`. Everything in a message is
+    neutralized (control_strings), a tool call's name and argument names
+    included: only the template and vision's placeholders write control
+    tokens."""
     pat = control_strings(tokenizer) if tokenizer is not None else None
     # An assistant turn a client sends back may carry its reasoning inline
     # (<think>...</think>answer, as Ollama/llama.cpp-era clients store it);
@@ -183,18 +203,13 @@ def flatten(messages: list[dict], tokenizer=None,
     out = copy.deepcopy(messages)
     for m in out:
         keep = think if m.get("role") == "assistant" else ()
-        rc = m.get("reasoning_content")
-        if isinstance(rc, str):
-            m["reasoning_content"] = neutralize(rc, pat)
         c = m.get("content")
         if isinstance(c, list):
-            texts = [p.get("text", "") if p.get(PLACEHOLDER) is MARK
-                     else neutralize(p.get("text", ""), pat, keep) for p in c
-                     if isinstance(p, dict) and p.get("type") == "text"]
-            if len(texts) != len(c):
+            if not all(isinstance(p, dict) and p.get("type") == "text"
+                       for p in c):
                 raise PromptError(_unreadable_part())
-            m["content"] = (sep if sep is not None
-                            else seps[m.get("role")]).join(texts)
+            m["content"] = _join_parts(
+                c, sep if sep is not None else seps[m.get("role")], pat, keep)
         elif c is None:
             m["content"] = ""
         else:
@@ -207,8 +222,8 @@ def flatten(messages: list[dict], tokenizer=None,
                     fn["arguments"] = json.loads(fn["arguments"])
                 except ValueError:
                     pass
-            if "arguments" in fn:
-                fn["arguments"] = _neutralize_values(fn["arguments"], pat)
+        m.update({k: _neutralize_all(v, pat) for k, v in m.items()
+                  if k != "content"})
     return out
 
 
@@ -234,13 +249,15 @@ def tokenize(gen, tokenizer, request: ChatRequest, args: PromptArgs):
         kw[PRESERVE] = True
     messages = flatten(request.messages, tokenizer)
     # tool descriptions are rendered into the prompt too, and an MCP
-    # server's are third-party text
-    tools = _neutralize_values(request.tools, control_strings(tokenizer)) \
+    # server's are third-party text; a named tool_choice names one of them
+    controls = control_strings(tokenizer)
+    tools = _neutralize_all(request.tools, controls) \
         if request.tools else None
     render = dict(kw, tools=tools) if tools else dict(kw)
     if tools and request.tool_choice not in (None, "auto") \
             and "tool_choice" in _template_text(tokenizer):
-        render.setdefault("tool_choice", request.tool_choice)
+        render.setdefault("tool_choice",
+                          _neutralize_all(request.tool_choice, controls))
     # The thinking probe renders on HTTP threads under this lock; a
     # tokenizer's template environment is not safe to share across threads.
     with thinking.render_lock:

@@ -219,8 +219,9 @@ def _weights_bytes(d: Path, depth: int = 1) -> int:
 
 
 def _from_config_dir(d: Path, store: str) -> Found | None:
-    """A directory that carries a config.json is an artifact we can read."""
-    from knurlogic.machine.artifact import Artifact, name_of
+    """A directory that carries a config (artifact.config_file) is an
+    artifact we can read."""
+    from knurlogic.machine.artifact import Artifact, config_file, name_of
     try:
         a = Artifact.load(d)
     except (OSError, ValueError, AttributeError):
@@ -241,7 +242,7 @@ def _from_config_dir(d: Path, store: str) -> Found | None:
                       f"model_type {a.model_type!r} is not a chat model "
                       "this engine serves as one (an embedder, an aligner "
                       "or a vision-only tower)" if not_chat and size else
-                      "config.json but no weight files -- an "
+                      f"{(config_file(d) or d).name} but no weight files -- an "
                       "interrupted or evicted download"))
 
 
@@ -255,7 +256,8 @@ def _from_gguf(d: Path, store: str, files: list) -> Found:
 
 
 def _scan_tree(root: Path, store: str, max_depth: int = 3) -> list:
-    """Walk a store looking for either a config.json or GGUF files."""
+    """Walk a store looking for either a config or GGUF files."""
+    from knurlogic.machine.artifact import config_file
     out, stack = [], [(root, 0)]
     while stack:
         d, depth = stack.pop()
@@ -263,7 +265,7 @@ def _scan_tree(root: Path, store: str, max_depth: int = 3) -> list:
             entries = list(d.iterdir())
         except OSError:
             continue
-        if (d / "config.json").is_file():
+        if config_file(d) is not None:
             f = _from_config_dir(d, store)
             if f:
                 out.append(f)
@@ -317,6 +319,7 @@ def find_named(name: str, extra=(), include_defaults: bool = True) -> list:
     root instead of walking every store: a handful of stats, not a scan of
     a network volume. The same per-directory rules as find() (_from_config_dir).
     Empty when nothing is found directly; the caller may then scan."""
+    from knurlogic.machine.artifact import config_file
     name = (name or "").strip()
     if not name or "\0" in name:
         return []
@@ -325,7 +328,7 @@ def find_named(name: str, extra=(), include_defaults: bool = True) -> list:
     def add(d: Path, store: str):
         try:
             real = str(d.resolve())
-            if real in seen or not (d / "config.json").is_file():
+            if real in seen or config_file(d) is None:
                 return
             f = _from_config_dir(d, store)
         except OSError:

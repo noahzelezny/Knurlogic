@@ -118,18 +118,18 @@ def _fixed_width() -> int | None:
 _fixed_width()   # a bad value refuses at import (serve start), not mid-request
 
 
-def chain_size(k: int | None = None) -> int:
+def chain_size(k: int | None = None, default: int = 1) -> int:
     """KNURLOGIC_MTP_CHAIN=k (or `k` given): a one-token head that can
     chain itself drafts k tokens a step (head_base.ChainHead), verified by
-    this loop. 1 (unset) is the one-token loop (batch_loop.MTPBatch),
-    unchanged. Anything but a whole number from 1 to knobs.MTP_CHAIN_MAX
-    is refused."""
+    this loop. Unset is `default`, the family's (registry.FamilySpec.chain);
+    1 is the one-token loop (batch_loop.MTPBatch), unchanged.
+    Anything but a whole number from 1 to knobs.MTP_CHAIN_MAX is refused."""
     if k is None:
-        k = knobs.env_int("KNURLOGIC_MTP_CHAIN", 1, strict=True)
+        k = knobs.env_int("KNURLOGIC_MTP_CHAIN", default, strict=True)
     most = knobs.MTP_CHAIN_MAX
     if not 1 <= k <= most:
         raise ValueError(f"KNURLOGIC_MTP_CHAIN={k}: from 1 (one draft a "
-                         f"step, the default) to {most} (a {most + 1}-wide "
+                         f"step) to {most} (a {most + 1}-wide "
                          f"verify); more is refused")
     return k
 

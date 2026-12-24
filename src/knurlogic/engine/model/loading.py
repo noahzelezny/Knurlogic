@@ -111,10 +111,7 @@ def load_unlocked(path: str, executes_artifact_code: bool = False,
     says "bundled"."""
     from pathlib import Path
 
-    from mlx_lm.utils import load_tokenizer
-
     from knurlogic.engine import templates
-    from knurlogic.machine.artifact import tokenizer_dir
 
     from . import state
     from .load_model import load_model
@@ -133,10 +130,32 @@ def load_unlocked(path: str, executes_artifact_code: bool = False,
     cfg = {**(overlay or {}), **(model_config or {})} or None
     model, config = load_model(p, lazy, model_config=cfg,
                                trust_remote_code=executes_artifact_code)
-    tok = load_tokenizer(tokenizer_dir(p), None,
-                         eos_token_ids=config.get("eos_token_id", None))
+    tok = load_tokenizer(p, config.get("eos_token_id", None))
     templates.install(tok)
     return model, tok
+
+
+def load_tokenizer(path, eos_token_ids=None):
+    """The wrapped tokenizer of the artifact at `path`: mlx-lm's, or its
+    family's own loader (the manifest's `tokenizer`) for a maker's release
+    that ships no Hugging Face tokenizer files."""
+    from mlx_lm import utils
+
+    from knurlogic.engine import families
+    from knurlogic.machine.artifact import read_config, tokenizer_dir
+    d = tokenizer_dir(path)
+    if not any((d / f).is_file()
+               for f in ("tokenizer_config.json", "tokenizer.json")):
+        try:
+            model_type = read_config(path).get("model_type")
+        except (OSError, ValueError, AttributeError):
+            model_type = None
+        for m in families.manifests():
+            for a in m["architectures"].values():
+                if "tokenizer" in a and model_type in a["model_types"]:
+                    return families.resolve(a["tokenizer"])(
+                        d, eos_token_ids=eos_token_ids)
+    return utils.load_tokenizer(d, None, eos_token_ids=eos_token_ids)
 
 
 def text_only_overlay(p) -> dict:
@@ -145,12 +164,10 @@ def text_only_overlay(p) -> dict:
     (engine/vision/registry.vision_weights decides; e.g. DeepSeek-V4-Flash-
     Vision-Exp converted without its tower: vision_n_layers built as 0),
     or {}. Raises for a conversion with only part of them."""
-    import json
-    from pathlib import Path
-
     from knurlogic.engine.vision import registry
+    from knurlogic.machine.artifact import read_config
     try:
-        cfg = json.loads((Path(str(p)) / "config.json").read_text())
+        cfg = read_config(p)
     except (OSError, ValueError):
         return {}
     v = registry.vision_weights(cfg, p)
@@ -162,12 +179,12 @@ def text_only_overlay(p) -> dict:
 def vq_without_runtime(p) -> str:
     """Why a VQ artifact cannot load, or "": it declares VQ modules but
     ships no model.py to run them."""
-    import json
     from pathlib import Path
 
+    from knurlogic.machine.artifact import read_config
     p = Path(str(p))
     try:
-        cfg = json.loads((p / "config.json").read_text())
+        cfg = read_config(p)
     except (OSError, ValueError):
         return ""
     if not any(cfg.get(k) for k in ("vq_modules", "vq_linear", "vq_embed")):
@@ -184,15 +201,13 @@ def long_context_overlay(path, env=None) -> dict:
     launch set (serve applies a model's launch settings there, on every
     rank of a split), and applied as mlx-lm's `model_config` -- the
     artifact's config.json is never written."""
-    import json
-    from pathlib import Path
-
+    from knurlogic.machine.artifact import read_config
     from knurlogic.tuning import context_window, knobs
     mode = context_window.long_context_of(
         knobs.env_value("KNURLOGIC_LONG_CONTEXT", env))
     if mode == "off":
         return {}
-    cfg = json.loads((Path(str(path)) / "config.json").read_text())
+    cfg = read_config(path)
     return context_window.long_context_config(cfg, mode)
 
 

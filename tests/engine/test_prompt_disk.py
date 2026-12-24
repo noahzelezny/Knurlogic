@@ -74,6 +74,7 @@ def _family(name, bits):
     ("glm5_next", None),      # MLA latent + DSA indexer (CacheList)
     ("glm5_next", 8),
     ("deepseek_v4", None),    # DeepseekV4Cache: windows + compressor pools
+    ("mistral5", None),       # GDP ArraysCache + KVCache with indexer keys
 ])
 def test_every_cache_type_comes_back_exactly(tmp_path, family, bits):
     """Saved after a prefill, read back: the next tokens' logits from the

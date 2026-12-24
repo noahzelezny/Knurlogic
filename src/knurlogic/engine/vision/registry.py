@@ -15,11 +15,11 @@ Stdlib only; the family module is imported only when `build` is called.
 """
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from typing import Any
 
 from knurlogic.engine import families
+from knurlogic.machine.artifact import config_file, read_config
 
 
 #: architecture module -> "module:attr", from each family's manifest
@@ -59,9 +59,8 @@ def registered(model_type: str, path=None) -> bool:
     if t is None:
         return False
     if path is not None:
-        from pathlib import Path
         try:
-            config = json.loads((Path(path) / "config.json").read_text())
+            config = read_config(path)
         except (OSError, ValueError):
             return False
         if not has_vision_config(config, path):
@@ -99,11 +98,14 @@ NO_VISION_WEIGHTS = "this conversion has no vision weights"
 
 
 def _config_signature(config: dict) -> dict | None:
-    """The signature whose config fields this config.json carries."""
-    for sig in SIGNATURES:
+    """The signature whose config fields this config.json carries; its own
+    family's first (most families say `vision_config`)."""
+    arch = arch_for_type(config.get("model_type") or "")
+    sigs = sorted(SIGNATURES, key=lambda s: arch not in s["architectures"])
+    for sig in sigs:
         if sig.get("config") and config.get(sig["config"]):
             return sig
-    for sig in SIGNATURES:
+    for sig in sigs:
         key = sig.get("config_layers")
         if not key:
             continue
@@ -149,13 +151,14 @@ def vision_weights(config: dict, path=None) -> dict:
         return full if sig.get("config") else text_only
     prefixes = tuple(sig.get("tower_prefixes") or ())
     if sig.get("config"):
-        # a nested vision_config says nothing of WHICH family it is (Qwen's
-        # and GLM's are both `vision_config`, and the first signature
-        # matched is Qwen's): any family's tower names under it count
+        # a config whose model_type names no family falls to the first
+        # signature with a `vision_config`: any family's tower names under
+        # it count
         prefixes = tuple(dict.fromkeys(
             p for s in SIGNATURES if s.get("config") == sig["config"]
             for p in s.get("tower_prefixes") or ()))
-    need = sig.get("tower_in_weights")
+    need = sig.get("tower_in_weights") or ()
+    need = (need,) if isinstance(need, str) else tuple(need)
     under = any(k.startswith(prefixes) for k in names) if prefixes else False
     tower = any(k.startswith(need) for k in names) if need else under
     trunk = {s: any(k.endswith(s) for k in names)
@@ -169,7 +172,7 @@ def vision_weights(config: dict, path=None) -> dict:
         # that dropped the tower alone): the trunk is built as the config
         # says, so those load, and text never reads them; images refused
         return {**text_only, "text_config": {}}
-    missing = ([f"the vision tower ({need or ', '.join(prefixes)})"]
+    missing = ([f"the vision tower ({', '.join(need or prefixes)})"]
                if not tower else [])
     missing += [s.lstrip(".") for s, ok in trunk.items() if not ok]
     return {"state": "partial", "text_config": {},
@@ -184,11 +187,10 @@ def unavailable_why(model_type: str, path) -> str:
     carry), or "": vision there, or not a vision model at all. The picker
     grays its vision switch with it; the MCP says it beside
     vision_capable."""
-    from pathlib import Path
     if FAMILIES.get(arch_for_type(model_type)) is None:
         return ""
     try:
-        config = json.loads((Path(path) / "config.json").read_text())
+        config = read_config(path)
     except (OSError, ValueError):
         return ""
     v = vision_weights(config, path)
@@ -215,10 +217,8 @@ def build(model_type: str, model_path: str, text_model: Any,
     if t is None:
         return None
     if config is None:
-        import json
-        from pathlib import Path
-        p = Path(model_path) / "config.json"
-        config = json.loads(p.read_text()) if p.is_file() else {}
+        config = (read_config(model_path)
+                  if config_file(model_path) is not None else {})
     if not has_vision_config(config, model_path):
         return None
     fn = resolve(t)

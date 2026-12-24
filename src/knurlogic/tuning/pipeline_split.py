@@ -5,6 +5,9 @@ besides (engine/split/pipeline.py does the split).
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
+from knurlogic.machine import consolidated
 from knurlogic.machine.artifact import Artifact, safetensors_header
 from knurlogic.tuning import fit, measured
 
@@ -21,7 +24,7 @@ from knurlogic.tuning import fit, measured
 PIPELINE_TYPES = ("qwen3_5", "qwen3_5_moe", "qwen3_5_text",
                   "qwen3_5_moe_text", "glm5_next", "qwen4_exp",
                   "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text",
-                  "deepseek_v4")
+                  "deepseek_v4", "mistral5")
 
 _PIPELINE_WHY_NOT = {
     "gemma4": "gemma4 shares KV across layers (a layer reads a cache another "
@@ -253,17 +256,14 @@ def _hold_from(bounds: list, layer_bytes: list, cap: list,
     return [(first, bounds[0][1]), (bounds[1][0], first), *bounds[2:]]
 
 
-def pipeline_layer_bytes(artifact: Artifact) -> tuple:
-    """layer_bytes_of over the artifact's top-level safetensors headers.
-    Neither the tower nor an MTP head is the trunk, and neither is on every
-    rank: rank 0 alone holds them (`leader_bytes`)."""
-
-    cfg = artifact.raw_config or {}
-    tc = cfg.get("text_config", cfg) or {}
-    L = int(tc.get("num_hidden_layers") or cfg.get("num_hidden_layers") or 0)
-    sizes = {}
+def _tensor_bytes(artifact: Artifact, skip: tuple = ()) -> Iterator[tuple]:
+    """(name, bytes, is it the MTP head's) of every tensor in the
+    artifact's top-level safetensors headers, a consolidated release's
+    names respelled by block (consolidated.tensor_namer). Files whose
+    name starts with one of `skip` are left out."""
+    name_of = consolidated.tensor_namer(artifact.raw_config or {})
     for f in sorted(artifact.path.glob("*.safetensors")):
-        if f.name.startswith("model-vision"):
+        if f.name.startswith(skip):
             continue
         try:
             header = safetensors_header(f)
@@ -272,13 +272,24 @@ def pipeline_layer_bytes(artifact: Artifact) -> tuple:
         for k, v in header.items():
             if k == "__metadata__" or not isinstance(v, dict):
                 continue
-            if k.startswith(measured.VISION_TOWER_PREFIXES):
-                continue
-            if f.name.startswith("mtp") or k.split(".")[0] == "mtp":
-                continue
+            name = name_of(k)
             a, b = v.get("data_offsets", (0, 0))
-            sizes[k] = int(b) - int(a)
-    return layer_bytes_of(sizes, L)
+            yield (name, int(b) - int(a),
+                   f.name.startswith("mtp") or name.split(".")[0] == "mtp")
+
+
+def pipeline_layer_bytes(artifact: Artifact) -> tuple:
+    """layer_bytes_of over the artifact's top-level safetensors headers.
+    Neither the tower nor an MTP head is the trunk, and neither is on every
+    rank: rank 0 alone holds them (`leader_bytes`)."""
+
+    cfg = artifact.raw_config or {}
+    tc = cfg.get("text_config", cfg) or {}
+    L = int(tc.get("num_hidden_layers") or cfg.get("num_hidden_layers") or 0)
+    return layer_bytes_of(
+        {k: n for k, n, head in _tensor_bytes(
+            artifact, skip=("model-vision",))
+         if not head and not k.startswith(measured.VISION_TOWER_PREFIXES)}, L)
 
 
 def leader_bytes(artifact: Artifact, vision: bool = True,
@@ -289,18 +300,8 @@ def leader_bytes(artifact: Artifact, vision: bool = True,
     it encodes at tokenize and ships the image rows, a follower binds the
     family without one). Read off the safetensors headers."""
 
-    total = 0
-    for f in sorted(artifact.path.glob("*.safetensors")) if mtp else ():
-        try:
-            header = safetensors_header(f)
-        except (OSError, ValueError):
-            continue
-        for k, v in header.items():
-            if k == "__metadata__" or not isinstance(v, dict):
-                continue
-            if f.name.startswith("mtp") or k.split(".")[0] == "mtp":
-                a, b = v.get("data_offsets", (0, 0))
-                total += int(b) - int(a)
+    total = sum(n for _, n, head in _tensor_bytes(artifact)
+                if head) if mtp else 0
     return total + (fit.tower_bytes(artifact)[0] if vision else 0)
 
 

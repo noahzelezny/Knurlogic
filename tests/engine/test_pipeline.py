@@ -164,7 +164,7 @@ def test_the_head_and_tower_are_not_in_the_replicated_bytes(tmp_path):
 
 def test_pipeline_families():
     for mt in ("qwen3_5_moe", "qwen3_5", "glm5_next", "qwen4_exp",
-               "deepseek_v4"):
+               "deepseek_v4", "mistral5"):
         assert pipeline_split.pipeline_refusals({"model_type": mt, "text_config": {
             "num_hidden_layers": 40}}, 2) == []
     why = pipeline_split.pipeline_refusals({"model_type": "gemma4", "text_config": {

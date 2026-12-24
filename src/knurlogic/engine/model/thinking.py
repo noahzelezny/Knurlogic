@@ -314,13 +314,10 @@ def _served_tokenizer():
     with render_lock:
         if _disk_tok.get("path") != path:
             try:
-                from pathlib import Path
-
-                from mlx_lm.utils import load_tokenizer
-
                 from knurlogic.engine import templates
-                from knurlogic.machine.artifact import tokenizer_dir
-                tok = load_tokenizer(tokenizer_dir(Path(path)))
+
+                from .loading import load_tokenizer
+                tok = load_tokenizer(path)
                 templates.install(tok)
                 _disk_tok.update(path=path, tok=tok)
             except (ImportError, OSError, *TEMPLATE_ERRORS):

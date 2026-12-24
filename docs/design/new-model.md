@@ -97,6 +97,8 @@ no bias_vl, no MTP layers).
   - qwen4_exp: done (as qwen3_5; QSA indexer keys, PLE conv and n-gram
     context replicated).
   - deepseek_v4: done (every cache replicated: written whole by rank 0).
+  - mistral5: done ahead of its tensor split (mistral5-split.md): GDP window
+    and state by head; the sparse MQA's K/V and indexer keys replicated.
   - gemma4, glm5 (GLM-5 / glm5_next): missing; no tensor split is offered
     for them, so nothing saves per split today. Their caches (gemma4: K/V
     and rotating windows by kv heads; GLM: MLA latent and DSA indexer,

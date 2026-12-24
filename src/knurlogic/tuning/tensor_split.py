@@ -5,7 +5,7 @@ headers, before anything loads (engine/split/tensor.py does the split).
 
 from __future__ import annotations
 
-from knurlogic.machine.artifact import Artifact, safetensors_header
+from knurlogic.machine.artifact import Artifact, read_config, safetensors_header
 from knurlogic.tuning import measured
 
 # ------------------------------------------------------------ tensor split
@@ -186,7 +186,8 @@ def trunk_headers(path) -> dict:
         for k, v in header.items():
             if k == "__metadata__" or not isinstance(v, dict):
                 continue
-            if k.startswith(measured.VISION_TOWER_PREFIXES):
+            # `mtp_`: a consolidated release's head, in the trunk's files
+            if k.startswith((*measured.VISION_TOWER_PREFIXES, "mtp_")):
                 continue
             a, b = v.get("data_offsets", (0, 0))
             out[k] = (tuple(v.get("shape") or ()), int(b) - int(a))
@@ -238,10 +239,8 @@ def tensor_unverified(path) -> dict:
 def tensor_split_refusals(path, n: int, cfg: dict | None = None) -> list:
     """Everything the config and the headers say against splitting the
     artifact at `path` `n` ways; [] when nothing does."""
-    import json
-    from pathlib import Path
     if cfg is None:
-        cfg = json.loads((Path(path) / "config.json").read_text())
+        cfg = read_config(path)
     why = tensor_refusals(cfg, n)
     if why or n < 2:
         return why

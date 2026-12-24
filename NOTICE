@@ -39,6 +39,10 @@ mlx-vlm (https://github.com/Blaizzy/mlx-vlm)
   MIT License, Copyright (c) 2025 Prince Canuma
   src/knurlogic/engine/families/glm5/architecture/glm5_next/ and the
   vision towers in src/knurlogic/engine/families/{qwen,gemma4}/vision/.
+  src/knurlogic/engine/families/mistral5/architecture/mistral5/ and its tests,
+  tests/engine/test_mistral5_arch.py; and, changed, its chat template,
+  src/knurlogic/engine/families/mistral5/templates/mistral5.jinja, and image
+  preprocessing, src/knurlogic/engine/families/mistral5/vision/processor.py.
   hyper_connection.py (glm5_next/_mlx_vlm/models/deepseek_v4/):
   MIT License, Copyright (c) 2026 Apple Inc.
 

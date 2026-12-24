@@ -1,11 +1,14 @@
-"""mlx-lm's `load_model`, with the two changes that make knurlogic the
+"""mlx-lm's `load_model`, with the changes that make knurlogic the
 opener of a model's weight files: `mx.load(wf)` is
 `open_weight_file(wf, deferred=True)` (engine/model/weight_files.load), so
 where each array's bytes come from has one home -- the file, or a peer page
 on a split rank (docs/design/weight-streaming.md); and
 `model.sanitize(weights)` is `sanitize(model, weights)`
 (weight_files.sanitize), which records what the model's sanitize made from
-those files, so a split rank can make it again from fetched bytes. Its
+those files, so a split rank can make it again from fetched bytes. Which
+files those are is the artifact's to say (machine/artifact.weights_glob:
+`model*`, or `consolidated*` in a maker's params.json release), and
+`load_config` below is mlx-lm's wherever there is a config.json. Its
 relative import of bitnet_quantize names mlx_lm. Everything else is mlx-lm
 0.32.0's, verbatim (MIT, NOTICE).
 
@@ -30,8 +33,10 @@ from mlx_lm.utils import (
     _get_classes,
     _transform_awq_weights,
     infer_quant_config,
-    load_config,
 )
+from mlx_lm.utils import load_config as _mlx_lm_config
+
+from knurlogic.machine.artifact import read_config, weights_glob
 
 from .weight_files import load as open_weight_file
 from .weight_files import sanitize
@@ -40,6 +45,14 @@ from .weight_files import sanitize
 UPSTREAM_SHA256 = "1f769f19e63b4e81f3192670e4958a711fae1fd453bfb5b475f523a663c6e550"
 #: the mlx-lm version it was copied from
 UPSTREAM_VERSION = "0.32.0"
+
+
+def load_config(model_path: Path) -> dict:
+    """mlx-lm's load_config; for a release with no config.json, the config
+    its params.json describes."""
+    if (model_path / "config.json").is_file():
+        return _mlx_lm_config(model_path)
+    return read_config(model_path)
 
 
 def load_model(
@@ -82,7 +95,7 @@ def load_model(
     if model_config is not None:
         config.update(model_config)
 
-    weight_files = glob.glob(str(model_path / "model*.safetensors"))
+    weight_files = glob.glob(str(model_path / weights_glob(model_path)))
 
     if not weight_files and strict:
         raise FileNotFoundError(f"No safetensors found in {model_path}")

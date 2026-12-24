@@ -204,6 +204,8 @@ class Family(Protocol):
     image_token_id: int
     #: attention sees forward inside an image block (gemma, DeepSeek-V4)
     IMAGES_BIDIRECTIONAL: bool = False
+    #: the colour the maker lays a transparent image on; None drops alpha
+    ALPHA_BACKGROUND: str | None = None
 
     def load_weights(self, model_path: str) -> int:
         """Read the vision tensors (sidecar or main shards, filtered by the

@@ -180,7 +180,8 @@ def _identity_of(artifact: str) -> tuple:
     ident = identity(path)
     if not ident:
         return "", {"loaded": False, "refused": "no identity",
-                    "note": f"{artifact} has no config.json"}
+                    "note": f"{artifact} has no config this "
+                            f"version reads"}
     return ident, None
 
 

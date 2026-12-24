@@ -5,6 +5,7 @@ import mlx.core as mx
 import pytest
 
 from knurlogic.engine.model import weight_files as WF
+from knurlogic.machine.artifact import weights_index
 
 
 @pytest.fixture
@@ -224,7 +225,7 @@ def test_tensors_under_follows_the_index(art):
     import json
     d, t = art
     (d / "model.safetensors").rename(d / "shard-1.safetensors")
-    (d / WF.INDEX).write_text(json.dumps(
+    weights_index(d).write_text(json.dumps(
         {"weight_map": dict.fromkeys(t, "shard-1.safetensors")}))
     assert WF.files_with(d, lambda k: k.startswith("b.")) == {
         d / "shard-1.safetensors": ["b.weight"]}

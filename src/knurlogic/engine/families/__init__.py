@@ -12,6 +12,7 @@ knows about that family, in one place.
   deepseek/  DeepSeek-V4 and its Vision-Exp.
   glm5/      GLM-5.3-Flash.
   gemma4/    Gemma 4 text and multimodal.
+  mistral5/  Mistral 5 (NemoChonk Nano and Flash).
 
 Adding a family is one folder and one line here. Manifest shape and the
 full checklist: docs/design/families.md.
@@ -27,7 +28,7 @@ from pathlib import Path
 HERE = Path(__file__).parent
 
 #: Every family, by package name under engine/families/.
-FAMILIES = ("qwen", "gemma4", "glm5", "deepseek")
+FAMILIES = ("qwen", "gemma4", "glm5", "deepseek", "mistral5")
 
 
 def resolve(target: str, *, optional: bool = False):
@@ -55,7 +56,8 @@ def build_maps() -> dict:
     """The tables the generic engine reads, built from the manifests."""
     arch_for_type, host, depends, prefill, aliases = {}, {}, {}, {}, {}
     vision, heads, thinking, kvq = {}, {}, {}, {}
-    templates, signatures, sampling, stages, blocks = {}, [], {}, {}, {}
+    templates, signatures, stages, blocks = {}, [], {}, {}
+    sampling: dict = {"default": {}, "non_thinking": {}}
     tensor: dict = {}
     for m in manifests():
         for mod, a in m["architectures"].items():
@@ -98,14 +100,14 @@ def build_maps() -> dict:
             for mod in v["architectures"]:
                 vision[mod] = v["build"]
             if v.get("signature"):
-                signatures.append(dict(v["signature"], family=m["name"]))
+                signatures.append(dict(v["signature"], family=m["name"],
+                                       architectures=v["architectures"]))
         for name, spec in (m.get("chat_templates") or {}).items():
             if name in templates:
                 raise ValueError(f"chat template {name!r} claimed twice")
             templates[name] = dict(spec, family=m["name"])
-        for t, spec in ((m.get("sampling") or {}).get("non_thinking")
-                        or {}).items():
-            sampling[t] = spec
+        for mode, sets in (m.get("sampling") or {}).items():
+            sampling[mode].update(sets)
     return {"arch_for_model_type": arch_for_type, "arch_host": host,
             "arch_depends_on": depends, "arch_aliases": aliases,
             "prefill_chunk": prefill,
@@ -114,7 +116,9 @@ def build_maps() -> dict:
             "vision_signatures": signatures,
             "vision_tower_prefixes": tuple(
                 p for s in signatures for p in s.get("tower_prefixes", ())),
-            "non_thinking_sampling": sampling, "pipeline": stages,
+            "default_sampling": sampling["default"],
+            "non_thinking_sampling": sampling["non_thinking"],
+            "pipeline": stages,
             "tensor_split": blocks, "tensor": tensor}
 
 
@@ -137,12 +141,21 @@ def architecture_dirs() -> list:
 
 
 @functools.cache
-def _non_thinking() -> dict:
-    return build_maps()["non_thinking_sampling"]
+def _sampling() -> tuple[dict, dict]:
+    maps = build_maps()
+    return maps["default_sampling"], maps["non_thinking_sampling"]
 
 
 def sampling_defaults(path) -> dict:
     """machine.artifact.sampling_defaults, with the families' sampling for
-    thinking off: what a server reports and samples with."""
-    from knurlogic.machine.artifact import sampling_defaults as read
-    return read(path, _non_thinking())
+    thinking off, or a model card's set (`default`) for a release with no
+    generation_config.json: what a server reports and samples with."""
+    from knurlogic.machine import artifact
+    default, non_thinking = _sampling()
+    if (Path(path) / "generation_config.json").is_file():
+        return artifact.sampling_defaults(path, non_thinking)
+    try:
+        model_type = artifact.read_config(path).get("model_type")
+    except (OSError, ValueError):
+        return {}
+    return dict(default.get(model_type) or {})

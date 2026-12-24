@@ -300,8 +300,35 @@ def _deepseek_rig(tmp):
                {"<｜deepseek_image｜>": image_id}, image_id)
 
 
+def _mistral5_rig(tmp):
+    """A maker's release (params.json, consolidated shards) at
+    mistral5_checkpoint's size on this file's vocab, loaded by the loader a
+    launch uses; the family built from the same folder."""
+    from knurlogic.engine.model.load_model import load_model
+    from knurlogic.engine.vision import registry
+    from knurlogic.machine.artifact import read_config
+    from tests.support import mistral5_checkpoint as M5
+    ids = {"[IMG]": 501, "[IMG_BREAK]": 502, "[IMG_END]": 503}
+    p = dict(M5.params(), vocab_size=VOCAB)
+    p["dsa"]["topk"] = 64
+    p["vision_encoder"].update(
+        image_token_id=501, image_break_token_id=502, image_end_token_id=503)
+    d = tmp / "mistral5"
+    M5.write(d, M5.model(p), p)
+    model, _ = load_model(d)
+    model.set_dtype(mx.float32)
+    mx.eval(model.parameters())
+
+    def make():
+        f = registry.build("mistral5", str(d), model, read_config(d))
+        f.load_weights(str(d))
+        return f
+    # 32 x 24 -> 3 rows of 4 [IMG], each row closed: 15 tokens
+    return Rig("mistral5", model, make, ids, ids["[IMG]"])
+
+
 FAMILIES = ("qwen3_5", "qwen3_5_moe", "qwen4_exp", "gemma4", "glm5_next",
-            "deepseek_v4")
+            "deepseek_v4", "mistral5")
 _RIGS = {}
 
 
@@ -315,6 +342,7 @@ def rigs(tmp_path_factory):
             _RIGS[name] = (_gemma_rig(tmp) if name == "gemma4"
                            else _glm_rig(tmp) if name == "glm5_next"
                            else _deepseek_rig(tmp) if name == "deepseek_v4"
+                           else _mistral5_rig(tmp) if name == "mistral5"
                            else _qwen_rig(name, tmp))
         return _RIGS[name]
     return get

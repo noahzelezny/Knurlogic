@@ -54,7 +54,7 @@ def bind(model_path: str, provider, *, store_bytes: int | None = None,
     """Build the loaded model's Family through the registry and serve it.
 
     Called after every load. model_type and config come from the artifact's
-    config.json; `registry.build` answers None for a model without vision
+    config (`read_config`); `registry.build` answers None for a model without vision
     (unregistered type, no vision_config, family package absent), and that
     is the ordinary case, not an error. The store is keyed by mlx-lm's
     `model_key`, the same key its prompt cache uses.
@@ -62,16 +62,14 @@ def bind(model_path: str, provider, *, store_bytes: int | None = None,
     `tower=False`: a follower rank of a split model -- the family without
     its tower or a store (engine.vision.request.MirrorVision); rank 0
     encodes and ships the image rows."""
-    import json
-    from pathlib import Path
-
     from knurlogic.engine.vision import registry
     from knurlogic.engine.vision.request import VisionServe
     from knurlogic.engine.vision.store import DEFAULT_MAX_BYTES, ImageStore
+    from knurlogic.machine.artifact import config_file, read_config
 
     clear()
-    cfg_path = Path(str(model_path)) / "config.json"
-    config = json.loads(cfg_path.read_text()) if cfg_path.is_file() else {}
+    config = (read_config(model_path)
+              if config_file(model_path) is not None else {})
     fam = registry.build(config.get("model_type", ""), str(model_path),
                          provider.model, config)
     # a vision family's conversion without its vision weights loads as

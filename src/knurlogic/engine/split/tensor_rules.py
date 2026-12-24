@@ -324,17 +324,22 @@ def refusals(shapes: dict, n: int, key_dim: int, kv_heads: int,
 # makes which cache and on which axis RULES cut it. A family not here keeps
 # the per-split format under tensor.
 
-KV, DELTANET, WHOLE = "kv", "deltanet", "whole"
+KV, DELTANET, GDP, WHOLE = "kv", "deltanet", "gdp", "whole"
 
-#: family (model_type) -> {the layer module RULES cuts: its cache kind}.
+#: family (model_type) -> {the layer module RULES cuts: its cache kind, or
+#: {a part of that module: kind} where one name holds different mixers}.
 #: deepseek_v4's `attn` keeps its one shared kv head, compressors and
 #: indexers whole on every rank (see RULES): its cache is replicated.
-CACHE_LAYERS = {
+#: mistral5 has no tensor split yet (docs/design/mistral5-split.md). Its
+#: `attention` is a gated delta product or a sparse MQA, whose one KV head
+#: and indexer keys (joined to K) every query head reads: replicated.
+CACHE_LAYERS: dict[str, dict] = {
     "qwen3_5": {"linear_attn": DELTANET, "self_attn": KV},
     "qwen3_5_moe": {"linear_attn": DELTANET, "self_attn": KV},
     "qwen4_exp": {"linear_attn": DELTANET, "self_attn": KV},
     "qwen4_moe": {"linear_attn": DELTANET, "self_attn": KV},
     "deepseek_v4": {"attn": WHOLE},
+    "mistral5": {"attention": {"qkv": GDP, "indexer": WHOLE}},
 }
 
 #: cache kind -> (what one unit of a head range is, ((field, axis,
@@ -355,6 +360,10 @@ CACHE_KINDS = {
     # [B, value heads, Dv, Dk].
     DELTANET: ("key head", (("cache.0", -1, "qkv"),
                             ("cache.1", 1, "v_per_k"))),
+    # Mistral 5's gated delta product, r updates a token: conv window
+    # [B, k-1, q | k | v channels], each head's r keys (and values) side by
+    # side in its group; float32 state [B, heads, Dv, Dk].
+    GDP: ("head", (("cache.0", -1, "qkv"), ("cache.1", 1, "1"))),
 }
 
 _KV_HEADS = ("num_key_value_heads", "n_kv_heads")
@@ -380,21 +389,24 @@ def model_type_of(model) -> str | None:
 
 
 def cache_cuts(model) -> list | None:
-    """Per layer of an UNSPLIT `model` (its `layers`, in cache order): None
-    for a replicated cache, else (kind, units, ((field, axis, widths),
-    ...)) with the widths resolved from the layer's sizes. None for the
-    whole model when its family is not in CACHE_LAYERS or a layer holds
-    none of its modules."""
+    """Per layer of a `model` whose layers are whole -- unsplit, or a
+    pipeline stage -- in cache order: None for a replicated cache, else
+    (kind, units, ((field, axis, widths), ...)) with the widths resolved
+    from the layer's sizes. None for the whole model when its family is not
+    in CACHE_LAYERS or a layer holds none of its modules."""
     spec = CACHE_LAYERS.get(model_type_of(model) or "")
     if spec is None:
         return None
+    from knurlogic.engine.model.trunk import unwrap
     out: list[tuple | None] = []
     try:
-        for layer in model.layers:
+        for layer in [unwrap(x) for x in model.layers]:
             mod = next((k for k in spec if k in layer), None)
             if mod is None:
                 return None
             kind = spec[mod]
+            if isinstance(kind, dict):
+                kind = next(v for k, v in kind.items() if k in layer[mod])
             if kind == WHOLE:
                 out.append(None)
                 continue
@@ -402,6 +414,9 @@ def cache_cuts(model) -> list | None:
             w: dict[str, tuple[int, ...]]
             if kind == KV:
                 units, w = _attr(m, _KV_HEADS), {"1": (1,)}
+            elif kind == GDP:
+                units, w = m.h, {"qkv": (m.dk, m.r * m.dk, m.r * m.dv),
+                                 "1": (1,)}
             else:
                 hk, hv = _attr(m, _K_HEADS), _attr(m, _V_HEADS)
                 if hv % hk:
@@ -411,7 +426,7 @@ def cache_cuts(model) -> list | None:
                 units, w = hk, {"qkv": (dk, dk, g * dv), "v_per_k": (g,)}
             out.append((kind, units, tuple(
                 (f, ax, w[s]) for f, ax, s in CACHE_KINDS[kind][1])))
-    except (AttributeError, TypeError, KeyError):
+    except (AttributeError, TypeError, KeyError, StopIteration):
         return None
     return out
 

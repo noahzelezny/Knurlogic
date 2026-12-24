@@ -21,10 +21,14 @@ Nothing in this package names an architecture. A `FamilySpec` says:
                    when the model's config field `config` is > 0 and the
                    sidecar is `sidecar_name`; the head names its own
                    capture points and cache (block_loop.BlockBatch).
+  bundled          the name prefixes of a head the maker ships in the trunk's
+                   own shards (mistral5's `mtp_`): with no sidecar it is
+                   read from there, through the head's `load_weights`.
 
 A head that can chain itself (`chain_hidden`: qwen3_5's) is bound as a
 head_base.ChainHead drafting KNURLOGIC_MTP_CHAIN tokens a step when that
-is above 1 (`chained`); at 1, the default, it is the one-token head.
+is above 1 (`chained`); at 1 it is the one-token head. Unset, it is the
+family's `chain`: 1 unless its manifest names a measured depth (mistral5: 3).
 
 A family without a measured acceptance number is not registered.
 Design: docs/design/drafting.md (registry).
@@ -37,6 +41,7 @@ import logging
 from dataclasses import dataclass
 
 from knurlogic.engine import families
+from knurlogic.engine.model import weight_files
 from knurlogic.engine.model.trunk import text_model
 from knurlogic.engine.mtp._artifacts import block_armed
 
@@ -53,6 +58,10 @@ class FamilySpec:
     cache_semantics: str = "copy"
     #: the sidecar's top-level tensor prefixes (engine/mtp/_artifacts)
     layout: tuple = ()
+    #: name prefixes of a head inside the trunk's shards (see above)
+    bundled: tuple = ()
+    #: drafts a step when KNURLOGIC_MTP_CHAIN is unset (`chained`)
+    chain: int = 1
     #: a block drafter beside the one-token head, or None (see above)
     block: dict | None = None
 
@@ -92,10 +101,11 @@ def load_head(model, sidecar=None, family: str | None = None,
               model_path=None):
     """Load a drafting head for `model` -> (head, spec).
 
-    `sidecar` may be a file; if omitted, the family's sidecar name is looked
-    for in `model_path`. The head is optional by construction: sidecars are
-    named outside mlx-lm's `model*.safetensors` glob, so a model directory
-    carrying one still loads normally through the stock loader.
+    `sidecar` may be a file, or the model's own folder for a head bundled in
+    its shards; if omitted, the family's sidecar name is looked for in
+    `model_path`, then a bundled head. The head is optional by construction:
+    sidecars are named outside mlx-lm's `model*.safetensors` glob, so a model
+    directory carrying one still loads normally through the stock loader.
     """
     import pathlib
 
@@ -108,6 +118,8 @@ def load_head(model, sidecar=None, family: str | None = None,
         if blk and (pathlib.Path(model_path) / blk["sidecar_name"]).exists():
             name = blk["sidecar_name"]
         sidecar = pathlib.Path(model_path) / name
+        if spec.bundled and not sidecar.exists():
+            sidecar = pathlib.Path(model_path)
     sidecar = pathlib.Path(sidecar)
     if spec.block and sidecar.name == spec.block["sidecar_name"]:
         if blk is None:
@@ -120,18 +132,27 @@ def load_head(model, sidecar=None, family: str | None = None,
         raise FileNotFoundError(
             f"no MTP sidecar at {sidecar}; build one with `vqlab mtp-pack`. "
             f"The head is optional -- without it the model decodes normally.")
-    arch = spec.arch_module(model)
-    return chained(spec.head_cls().from_sidecar(model, arch, sidecar)), spec
+    arch, cls = spec.arch_module(model), spec.head_cls()
+    if sidecar.is_dir():
+        if not spec.bundled:
+            raise ValueError(f"{sidecar.name} is a folder, and family "
+                             f"{spec.name} ships no head in its shards")
+        head = cls(model, arch).load_weights(
+            weight_files.tensors_under(sidecar, spec.bundled))
+    else:
+        head = cls.from_sidecar(model, arch, sidecar)
+    return chained(head, default=spec.chain), spec
 
 
-def chained(head, size: int | None = None):
+def chained(head, size: int | None = None, default: int = 1):
     """`head` drafting `size` tokens a step (default KNURLOGIC_MTP_CHAIN,
-    block_loop.chain_size) by chaining itself (head_base.ChainHead), when
-    it can (`chain_hidden`). Size 1, or a head that cannot chain, is
-    `head` itself: the one-token loop, or its own block drafter."""
+    else `default`: block_loop.chain_size) by chaining itself
+    (head_base.ChainHead), when it can (`chain_hidden`). Size 1,
+    or a head that cannot chain, is `head` itself: the one-token loop, or
+    its own block drafter."""
     from .block_loop import chain_size
     from .head_base import ChainHead
-    size = chain_size(size)
+    size = chain_size(size, default)
     if size == 1:
         return head
     if not hasattr(head, "chain_hidden"):

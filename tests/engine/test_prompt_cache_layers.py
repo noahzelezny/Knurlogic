@@ -110,7 +110,7 @@ def _model(family):
 
 
 @pytest.mark.parametrize("family", ["qwen3_5_moe", "glm5_next",
-                                    "deepseek_v4"])
+                                    "deepseek_v4", "mistral5"])
 @pytest.mark.parametrize("save,load", [
     ([4], [2, 2]),            # one machine -> a pipeline
     ([1, 3], [4]),            # a pipeline -> one machine

@@ -29,11 +29,11 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from pathlib import Path
 
 import jinja2
 
 from knurlogic.engine import families as _families
+from knurlogic.machine.artifact import read_config
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +114,7 @@ def _config(name: str) -> dict | None:
     if not name:
         return None
     try:
-        c = json.loads((Path(name) / "config.json").read_text())
+        c = read_config(name)
     except (OSError, ValueError):
         return None
     return c if isinstance(c, dict) else None
@@ -213,6 +213,7 @@ def install(tokenizer) -> str | None:
     # template read "no chat template" and chat was refused after this
     if getattr(tokenizer, "has_chat_template", True) is False:
         tokenizer.has_chat_template = True
+    _mark_thinking(tokenizer, SPECS[_base(fam)].get("think"))
     parser = PARSERS.get(fam)
     if parser is not None and hasattr(tokenizer, "_tool_parser") and \
             getattr(tokenizer, "_tool_parser", None) is None:
@@ -220,11 +221,8 @@ def install(tokenizer) -> str | None:
         tokenizer._tool_parser = fn
         tokenizer._tool_call_start = start
         tokenizer._tool_call_end = end
-        enc = getattr(tokenizer, "_tokenizer", tokenizer)
-        tokenizer._tool_call_start_tokens = tuple(
-            enc.encode(start, add_special_tokens=False))
-        tokenizer._tool_call_end_tokens = tuple(
-            enc.encode(end, add_special_tokens=False))
+        tokenizer._tool_call_start_tokens = _ids(tokenizer, start)
+        tokenizer._tool_call_end_tokens = _ids(tokenizer, end)
     try:
         tokenizer._knurlogic_template = (fam, tokenizer.chat_template)
     except (AttributeError, TypeError):
@@ -233,6 +231,22 @@ def install(tokenizer) -> str | None:
                 "missing; using knurlogic's %s template", name or "tokenizer",
                 fam)
     return fam
+
+
+def _ids(tokenizer, marker: str) -> tuple:
+    """`marker`'s token ids."""
+    enc = getattr(tokenizer, "_tokenizer", tokenizer)
+    return tuple(enc.encode(marker, add_special_tokens=False))
+
+
+def _mark_thinking(tokenizer, marks) -> None:
+    """Give an mlx-lm wrapper the template's think markers (`think` in the
+    manifest) when mlx-lm, which knows a fixed list, found none."""
+    if not marks or getattr(tokenizer, "has_thinking", True):
+        return
+    tokenizer._think_start, tokenizer._think_end = marks
+    tokenizer._think_start_tokens = _ids(tokenizer, marks[0])
+    tokenizer._think_end_tokens = _ids(tokenizer, marks[1])
 
 
 def _install_moved(tokenizer, template, name: str) -> str | None:

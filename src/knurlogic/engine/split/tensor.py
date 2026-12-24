@@ -191,11 +191,10 @@ def load_config(path, group) -> dict | None:
     """The config a tensor rank loads with: a SKIPZERO build whose runtime
     splits its own gate/up rows (tensor_rules.skipzero_split) is told this
     rank, so it builds only its rows; None otherwise."""
-    import json
-    from pathlib import Path
+    from knurlogic.machine.artifact import read_config
 
     from .tensor_rules import skipzero_split
-    cfg = json.loads((Path(path) / "config.json").read_text())
+    cfg = read_config(path)
     if not (cfg.get("vq_skipzero") and skipzero_split(path)):
         return None
     return {"vq_skipzero": {**cfg["vq_skipzero"], "shard": {

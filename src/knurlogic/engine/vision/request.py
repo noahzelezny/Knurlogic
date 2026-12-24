@@ -156,7 +156,9 @@ class VisionServe:
         container format still hits (Flash-Next 4.4's review, point 2)."""
         from . import images
 
-        img, sha = images.load(src, allow_paths=self.allow_paths)
+        img, sha = images.load(
+            src, allow_paths=self.allow_paths,
+            background=getattr(self.family, "ALPHA_BACKGROUND", None))
         ph = self.spec.proc_hash
         mk = self.model_key
         # Pin BEFORE the lookup, so a hit cannot be evicted by another put

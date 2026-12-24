@@ -144,6 +144,7 @@ def _entry(family, bits=None, seed=3):
     ("qwen3_5_moe", 8),       # quantized K/V: each array by kv heads
     ("qwen4_exp", None),      # its indexer keys and PLE slots replicated
     ("deepseek_v4", None),    # every cache replicated: whole, rank 0
+    ("mistral5", None),       # GDP by head, sparse MQA replicated
 ])
 @pytest.mark.parametrize("save,load", [
     ("single", "tensor2"),

@@ -351,7 +351,7 @@ KNOB_ALIASES = {
     # sampled, unseeded row draws its draft (engine/mtp/batch_loop)
     "mtp_head_temp": ("KNURLOGIC_MTP_HEAD_TEMP",),
     # k: a one-token head that can chain itself drafts k tokens a step
-    # (engine/mtp/block_loop.chain_size); 1, unset, the one-token loop
+    # (engine/mtp/block_loop.chain_size); unset, the family's depth
     "mtp_chain": ("KNURLOGIC_MTP_CHAIN",),
     # off: a non-streamed request does not watch for a client hang-up
     # (interfaces/http/server)

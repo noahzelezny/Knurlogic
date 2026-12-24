@@ -59,6 +59,9 @@ FIELDS = (
     "linear_conv_kernel_dim", "vocab_size", "rope_theta", "rope_scaling",
     "rope_parameters", "partial_rotary_factor",
     "max_position_embeddings")
+#: fields only some models have, hashed only where present so the others'
+#: fingerprints stay what they were: Mistral 5's GDP state and its indexer
+HYBRID_FIELDS = ("gdp", "dsa")
 #: the files that map text to token ids (a chat template does not: the
 #: cache is keyed by ids). With a tokenizer.json, what it DOES is compared
 #: (`_tokenizer_meaning`), not its bytes: publishers of one model ship the
@@ -67,6 +70,11 @@ FIELDS = (
 #: other files' bytes.
 TOKENIZER = ("tokenizer.json", "tokenizer.model", "vocab.json",
              "merges.txt", "added_tokens.json", "special_tokens_map.json")
+#: Mistral's own tokenizer file, hashed only in a folder with neither of
+#: HF_TOKENIZER: only there is it what is loaded
+#: (engine/model/loading.load_tokenizer)
+TEKKEN = "tekken.json"
+HF_TOKENIZER = ("tokenizer.json", "tokenizer_config.json")
 #: {path: (stamp, fingerprint)} and {artifact identity: fingerprint}
 _BY_PATH: dict = {}
 _BY_IDENT: dict = {}
@@ -117,30 +125,40 @@ def fingerprint(path) -> str | None:
     """16 hex of what fixes a cache's shape and meaning for the artifact at
     `path`: its text architecture (FIELDS, from text_config for a
     multimodal wrapper) and its tokenizer files' bytes. Two quants of one
-    model share it; None when there is no config.json. Cached per path
-    until config.json or a tokenizer file changes."""
-    from knurlogic.machine.artifact import tokenizer_dir
+    model share it; None when there is no config. Cached per path
+    until the config or a tokenizer file changes."""
+    from knurlogic.machine.artifact import (
+        config_file,
+        read_config,
+        tokenizer_dir,
+    )
     p = Path(path)
     tok = tokenizer_dir(p)
-    files = [p / "config.json"] + [tok / n for n in TOKENIZER]
+    config = config_file(p)
+    if config is None:
+        return None
+    files = [config] + [tok / n for n in TOKENIZER]
+    if not any((tok / n).is_file() for n in HF_TOKENIZER):
+        files.append(tok / TEKKEN)
     try:
         stamp = tuple((f.name, f.stat().st_size, f.stat().st_mtime_ns)
                       for f in files if f.is_file())
     except OSError:
         return None
-    if not stamp or stamp[0][0] != "config.json":
+    if not stamp or stamp[0][0] != config.name:
         return None
     hit = _BY_PATH.get(str(p))
     if hit and hit[0] == stamp:
         return hit[1]
     try:
-        cfg = json.loads(files[0].read_text())
+        cfg = read_config(p)
     except (OSError, ValueError):
         return None
     if not isinstance(cfg, dict):
         return None
     tc = _text_config(cfg)
     arch = {k: _rope(tc.get(k, cfg.get(k))) for k in FIELDS}
+    arch.update({k: tc[k] for k in HYBRID_FIELDS if k in tc})
     arch["model_type"] = [cfg.get("model_type"), tc.get("model_type")]
     h = hashlib.sha256(json.dumps(arch, sort_keys=True).encode())
     tj = p / "tokenizer.json"

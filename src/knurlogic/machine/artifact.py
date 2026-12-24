@@ -3,6 +3,10 @@
 AUTHORITY RULE: the artifact's own
 config.json is the record of what shipped. Never characterize an artifact
 from a card, a ledger, or an experiment entry -- read the config.
+
+The files that say it have one home here: `read_config` (config.json, or a
+maker's params.json translated, machine/consolidated.py), `weights_glob` and
+`weights_index`. Where there is a config.json it alone decides.
 """
 
 from __future__ import annotations
@@ -11,6 +15,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from knurlogic.machine import consolidated
 from knurlogic.machine.processes import PROC_ERRORS
 from knurlogic.machine.units import GIB, MIB
 
@@ -18,6 +23,52 @@ from knurlogic.machine.units import GIB, MIB
 #: `auto_map` -> tokenization_qwen4.py) puts its Jinja-template one "for
 #: ecosystems that still rely on Jinja chat templates" (README-tokenizer.md)
 COMPAT_TOKENIZER = "tokenizer-compat"
+
+
+def config_file(path) -> Path | None:
+    """The file the artifact at `path` states its config in: config.json,
+    else a params.json of a shape this package reads
+    (consolidated.to_config); None when `path` is no artifact."""
+    p = Path(path)
+    if (p / "config.json").is_file():
+        return p / "config.json"
+    params = p / consolidated.PARAMS
+    try:
+        if params.is_file() and consolidated.to_config(
+                json.loads(params.read_text())) is not None:
+            return params
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def read_config(path) -> dict:
+    """The config of the artifact at `path`, in config.json's shape. Raises
+    FileNotFoundError when it has none, ValueError when it is not JSON."""
+    f = config_file(path)
+    if f is None:
+        raise FileNotFoundError(f"no config.json in {path}")
+    raw = json.loads(f.read_text())
+    if f.name == consolidated.PARAMS:
+        return consolidated.to_config(raw) or {}
+    return consolidated.with_layers(raw)
+
+
+def _is_consolidated(path) -> bool:
+    f = config_file(path)
+    return f is not None and f.name == consolidated.PARAMS
+
+
+def weights_glob(path) -> str:
+    """The pattern the artifact's trunk weight files match."""
+    return (consolidated.WEIGHTS_GLOB if _is_consolidated(path)
+            else MODEL_WEIGHTS_GLOB)
+
+
+def weights_index(path) -> Path:
+    """Where the artifact's safetensors index is, when it has one."""
+    return Path(path) / (consolidated.INDEX if _is_consolidated(path)
+                         else MODEL_WEIGHTS_INDEX)
 
 
 def tokenizer_dir(path) -> Path:
@@ -219,10 +270,7 @@ class Artifact:
     @classmethod
     def load(cls, path) -> Artifact:
         p = Path(path)
-        cfg_path = p / "config.json"
-        if not cfg_path.is_file():
-            raise FileNotFoundError(f"no config.json in {p}")
-        cfg = json.loads(cfg_path.read_text())
+        cfg = read_config(p)
         # Multimodal configs nest the language model; single-modal ones do not.
         tc = cfg.get("text_config", cfg)
         total = sum(f.stat().st_size for f in p.iterdir()
@@ -257,11 +305,11 @@ def bytes_on_disk(path) -> int:
 
 
 def context_length(path) -> int:
-    """The model's context window from its config.json --
+    """The model's context window from its config (`read_config`) --
     max_position_embeddings, or text_config's for a multimodal wrapper --
     0 when the config does not say. The page offers max_tokens up to it."""
     try:
-        cfg = json.loads((Path(path) / "config.json").read_text())
+        cfg = read_config(path)
     except (OSError, ValueError):
         return 0
     for c in (cfg, cfg.get("text_config") if isinstance(cfg, dict) else None):
@@ -314,6 +362,8 @@ MTP_HEAD_GLOB = "mtp-head*.safetensors"
 #: the trunk's weight files: what mlx-lm's loader globs (engine/model/
 #: load_model). Heads and spare sidecars beside them fall outside it.
 MODEL_WEIGHTS_GLOB = "model*.safetensors"
+#: their index, when there is one
+MODEL_WEIGHTS_INDEX = "model.safetensors.index.json"
 
 
 def sampling_defaults(path, non_thinking: dict | None = None) -> dict:
@@ -338,7 +388,7 @@ def sampling_defaults(path, non_thinking: dict | None = None) -> dict:
         if isinstance(v, (int, float)) and not isinstance(v, bool):
             out[name] = v
     try:
-        cfg = json.loads((Path(path) / "config.json").read_text())
+        cfg = read_config(path)
         mt = cfg.get("model_type") or (cfg.get("text_config") or {}).get(
             "model_type")
     except (OSError, ValueError, AttributeError):
@@ -377,9 +427,9 @@ _DISK = DiskCache("identities.json", valid=lambda v: isinstance(v, str))
 
 
 def _shards(p: Path) -> list:
-    """The trunk's weight files in `p` (MODEL_WEIGHTS_GLOB), by name: a
+    """The trunk's weight files in `p` (`weights_glob`), by name: a
     drafting head or a renamed spare beside them is not the model."""
-    return sorted((f for f in p.glob(MODEL_WEIGHTS_GLOB) if f.is_file()),
+    return sorted((f for f in p.glob(weights_glob(p)) if f.is_file()),
                   key=lambda f: f.name)
 
 
@@ -409,17 +459,19 @@ def _shard_digest(f: Path, size: int) -> bytes:
 
 
 def identity(path) -> str:
-    """16 hex of sha256(config.json + model.safetensors.index.json + each
+    """16 hex of sha256(config.json (a consolidated release's params.json,
+    `config_file`) + its index (`weights_index`) + each
     trunk weight shard's (`_shards`; never a drafting head, whose KV is
     not the trunk's) name, size, header and sampled data + each shipped *.py's name
     and text); "" when there is no
-    config.json. Cached per path until config.json, the index, any shard
+    config. Cached per path until the config, the index, any shard
     or any *.py changes (size, mtime or ctime -- this machine's own view,
     used only for the cache; ctime because cp -p and rsync -a keep mtime
     and a rebuilt shard often keeps its size)."""
     import hashlib
     p = Path(path)
-    cfg = p / "config.json"
+    # no config: config.json's own stat says so below
+    cfg, idx = config_file(p) or p / "config.json", weights_index(p)
     try:
         st = cfg.stat()
         shards = _shards(p)
@@ -434,7 +486,7 @@ def identity(path) -> str:
     except OSError:
         return ""
     try:
-        ist = (p / "model.safetensors.index.json").stat()
+        ist = idx.stat()
         istamp = (ist.st_size, ist.st_mtime_ns, ist.st_ctime_ns)
     except OSError:
         istamp = None
@@ -455,7 +507,6 @@ def identity(path) -> str:
     h = hashlib.sha256()
     try:
         h.update(cfg.read_bytes())
-        idx = p / "model.safetensors.index.json"
         h.update(b"\0index\0")
         if idx.is_file():
             h.update(idx.read_bytes())

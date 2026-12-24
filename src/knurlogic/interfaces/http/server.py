@@ -226,12 +226,11 @@ class App(CompactingChat):
         path = getattr(self.scheduler.host, "path", None)
         if not path:
             return 0
-        from pathlib import Path
-
         from knurlogic.engine.model.loading import long_context_overlay
+        from knurlogic.machine.artifact import read_config
         from knurlogic.tuning.context_window import model_window
         try:
-            cfg = json.loads((Path(path) / "config.json").read_text())
+            cfg = read_config(path)
             return model_window({**cfg, **long_context_overlay(path)})[0]
         except (OSError, ValueError, KeyError, TypeError):
             return 0

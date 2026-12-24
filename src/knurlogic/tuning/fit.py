@@ -31,6 +31,12 @@ def expert_transient_bytes_per_unit(artifact: Artifact):
     keyed on the box alone cannot express that and will size the knob for the
     wrong model.
     """
+    text = (artifact.raw_config or {}).get("text_config") or {}
+    moe = text.get("moe") if isinstance(text, dict) else None
+    if isinstance(moe, dict) and moe.get("expert_latent_dim"):
+        # experts in a latent width, fc1 and fc2 decoded one at a time
+        w, d = int(moe["expert_hidden_dim"]), int(moe["expert_latent_dim"])
+        return w * d * 2, f"experts.fc1 [{w}, {d}] from this artifact"
     H, M = artifact.hidden_size, artifact.moe_intermediate_size
     if H and M:
         return 2 * M * H * 2, f"gate_up [2x{M}, {H}] from this artifact"
@@ -216,7 +222,14 @@ def kv_bytes_per_token(tc: dict, kv_bits=None) -> tuple:
     el = measured.kv_bytes_per_element(kv_bits)
     per = int(2 * full * kv * hd * el)
     dt = "bf16" if kv_bits is None else f"{kv_bits}-bit (+ group scales)"
-    return per, f"{how} x {kv} KV heads x {hd} dims x K,V x {dt}"
+    why = f"{how} x {kv} KV heads x {hd} dims x K,V x {dt}"
+    dsa = tc.get("dsa")
+    if isinstance(dsa, dict) and dsa.get("head_dim"):
+        # Mistral 5's sparse MQA keeps its indexer's one key beside K
+        ihd = int(dsa["head_dim"])
+        per += int(full * ihd * measured.BF16_BYTES)
+        why += f" + its indexer's {ihd}-dim key x bf16"
+    return per, why
 
 
 def step_margin(working_set_bytes: int) -> int:

@@ -4,7 +4,9 @@ The hash is of PIXELS plus mode and size, not of the base64 a client sent,
 so the same picture re-encoded still hits the store and the prompt cache.
 Normalisation matches mlx-vlm 0.6.17's `utils.load_image` exactly
 (`ImageOps.exif_transpose` then `.convert("RGB")`), because the identity
-gates (G1-G4) compare against goldens made through that function.
+gates (G1-G4) compare against goldens made through that function. That drops
+an alpha channel and keeps the colours under it; a family whose maker lays a
+transparent image on a background says which (`Family.ALPHA_BACKGROUND`).
 
 Clamps, before hashing: MAX_BYTES of encoded input; BOMB_PIXELS (PIL's
 decompression-bomb limit, read from the header) is refused, not shrunk;
@@ -99,9 +101,24 @@ def _bomb_message(size, limit: int = BOMB_PIXELS) -> str:
             f"the model takes, not refused.")
 
 
-def decode(src: str | bytes, *, allow_paths: bool = False) -> Any:
+def _to_rgb(img: Any, background: str | None) -> Any:
+    """`img` as RGB; one with transparency is laid on `background` first,
+    when there is one."""
+    from PIL import Image
+    if background is None or not (
+            "A" in img.getbands() or "transparency" in img.info):
+        return img.convert("RGB")
+    rgba = img.convert("RGBA")
+    out = Image.new("RGB", rgba.size, background)
+    out.paste(rgba, mask=rgba.getchannel("A"))
+    return out
+
+
+def decode(src: str | bytes, *, allow_paths: bool = False,
+           background: str | None = None) -> Any:
     """base64 / data URL / bytes (/ a local path if allow_paths) -> a PIL
-    RGB image, clamped. Raises ImageRejected for anything unusable."""
+    RGB image, clamped; transparency on `background` (`_to_rgb`). Raises
+    ImageRejected for anything unusable."""
     from PIL import Image, ImageOps
     data = _bytes_of(src, allow_paths)
     try:
@@ -125,7 +142,7 @@ def decode(src: str | bytes, *, allow_paths: bool = False) -> Any:
                 s = (MAX_DECODE_PIXELS / (w * h)) ** 0.5
                 img.draft("RGB", (max(1, int(w * s)), max(1, int(h * s))))
             img = ImageOps.exif_transpose(img)
-            img = img.convert("RGB")
+            img = _to_rgb(img, background)
     except ImageRejected:
         raise
     # PIL raises a zoo: UnidentifiedImageError, OSError...  # decoding untrusted bytes
@@ -157,8 +174,8 @@ def pixel_sha(img: Any) -> str:
     return h.hexdigest()
 
 
-def load(src: str | bytes, *,
-         allow_paths: bool = False) -> tuple[Any, str]:
+def load(src: str | bytes, *, allow_paths: bool = False,
+         background: str | None = None) -> tuple[Any, str]:
     """decode() and pixel_sha() in one: (image, sha)."""
-    img = decode(src, allow_paths=allow_paths)
+    img = decode(src, allow_paths=allow_paths, background=background)
     return img, pixel_sha(img)

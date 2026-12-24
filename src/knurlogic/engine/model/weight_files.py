@@ -28,7 +28,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from knurlogic.machine.artifact import safetensors_layout
+from knurlogic.machine.artifact import safetensors_layout, weights_index
 from knurlogic.machine.units import GIB, gib
 
 logger = logging.getLogger(__name__)
@@ -74,16 +74,13 @@ def metadata(path) -> dict:
 
 # ------------------------------------------------------- an artifact's map
 
-INDEX = "model.safetensors.index.json"
-
-
 def weight_map(model_path, pattern: str = "*.safetensors") -> dict:
     """{tensor name: file name} of the artifact at `model_path`: its index's
     weight_map, else every `pattern` file's header. Raises OSError /
     ValueError when they cannot be read."""
     import json
     root = Path(str(model_path))
-    index = root / INDEX
+    index = weights_index(root)
     if index.is_file():
         wmap = json.loads(index.read_text()).get("weight_map") or {}
         if wmap:

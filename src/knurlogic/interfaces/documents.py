@@ -17,6 +17,7 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
+from knurlogic.machine.artifact import read_config
 from knurlogic.machine.disk_cache import DiskCache
 from knurlogic.machine.units import GIB, gib
 from knurlogic.tuning.live import LIVE_KNOBS, RESTART_WHY, knob_reach
@@ -177,7 +178,7 @@ def _room(f, ws: int):
     if not (f.servable and ws and f.bytes_on_disk < ws):
         return None
     try:
-        cfg = json.loads((Path(f.path) / "config.json").read_text())
+        cfg = read_config(f.path)
         return room_for(f.bytes_on_disk, cfg, ws, path=f.path)
     except (OSError, ValueError, KeyError, AttributeError, TypeError):
         return None
@@ -190,7 +191,7 @@ def splits_of(path, n: int = 2) -> list:
     never offers one a launch would refuse."""
     from knurlogic.tuning.pipeline_split import pipeline_refusals
     from knurlogic.tuning.tensor_split import tensor_split_refusals
-    cfg = json.loads((Path(path) / "config.json").read_text())
+    cfg = read_config(path)
     return [s for s, why in (
         ("tensor", lambda: tensor_split_refusals(path, n, cfg)),
         ("pipeline", lambda: pipeline_refusals(cfg, n))) if not why()]

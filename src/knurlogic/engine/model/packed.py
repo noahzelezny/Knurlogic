@@ -12,9 +12,9 @@ mlx-lm's loader does the same for the text trunk.
 """
 from __future__ import annotations
 
-import json
-from pathlib import Path
 from typing import Any
+
+from knurlogic.machine.artifact import read_config
 
 #: the mode of a packed layer without biases, by bit width
 _SCALED_MODES = {4: "mxfp4", 8: "mxfp8"}
@@ -22,11 +22,11 @@ _SCALED_MODES = {4: "mxfp4", 8: "mxfp8"}
 
 def artifact_quantization(model_path) -> dict[str, Any]:
     """The `quantization` (or `quantization_config`) block of an artifact's
-    config.json, {} without one."""
-    p = Path(str(model_path)) / "config.json"
-    if not p.is_file():
+    config, {} without one."""
+    try:
+        cfg = read_config(model_path)
+    except FileNotFoundError:
         return {}
-    cfg = json.loads(p.read_text())
     return cfg.get("quantization") or cfg.get("quantization_config") or {}
 
 
@@ -64,7 +64,7 @@ def quantize_like(module, weights: dict, model_path=None,
                   prefix: str = "") -> int:
     """Quantize the layers of `module` that `weights` (keys relative to
     `module`) holds packed, each to its own recipe, the scaled modes read
-    from the config.json of the artifact at `model_path` (`prefix`: the
+    from the config of the artifact at `model_path` (`prefix`: the
     module's path there, for per-layer entries). -> how many."""
     from mlx import nn
     if not any(k.endswith(".scales") for k in weights):

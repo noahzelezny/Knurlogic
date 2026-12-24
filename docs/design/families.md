@@ -17,12 +17,19 @@ used, so asking what a family supports imports no mlx. Its shape:
       host            the package it registers under ("mlx_lm"/"mlx_vlm")
       depends_on      modules whose arithmetic it inherits
       model_types     every config.json spelling that means this module
+      tokenizer       "module:attr" that builds the tokenizer of a release
+                      with no Hugging Face tokenizer files, or absent
+                      (engine/model/loading.load_tokenizer)
       prefill_chunk   (width, evidence) measured for it, or absent
       kv_quant        {"bits": [8, 6, 4], "why": ...} when its attention
                       K/V may be stored quantized (engine/kvquant.py), or
                       {"refused": reason}; absent reads as refused
       head            the MTP head, or absent: {names, head, capture,
-                      draft_cache, cache_semantics, sidecar_name}
+                      draft_cache, cache_semantics, sidecar_name, layout,
+                      bundled, chain}; `chain`: drafts a step by
+                      default; `bundled`: the name prefixes of a head the
+                      maker ships in the trunk's own shards, read from there
+                      when no sidecar is beside them (engine/mtp/registry)
       pipeline        {"core": trunk core class name, "restage":
                       "module:attr" or absent}: a pipeline split's trunk,
                       and what re-takes the indices it froze from the whole
@@ -34,15 +41,18 @@ used, so asking what a family supports imports no mlx. Its shape:
                       split must not cut (tuning/tensor_split.tensor_refusals)
   vision          {"build": "module:attr", "architectures": [...],
                    "signature": {"config": nested key | "config_layers":
-                   flat count key, "tower_in_weights": prefix,
+                   flat count key, "tower_in_weights": prefix or prefixes,
                    "tower_prefixes": [...]}}, or None
   chat_templates  {name: {file | base + prefix, model_types, stubs, marker,
-                  when_config, parser, part_separator}}: templates
+                  when_config, parser, part_separator, think}}: templates
                   knurlogic serves in place of an artifact's own, their
-                  variants and what selects them (engine/templates)
+                  variants and what selects them; `think`: the think
+                  markers mlx-lm does not know (engine/templates)
   sampling        {"non_thinking": {model_type: sampler set}}: the maker's
                   published sampling where generation_config.json cannot
-                  carry it (machine/artifact.sampling_defaults)
+                  carry it (machine/artifact.sampling_defaults);
+                  {"default": {...}}: the model card's set, for a release
+                  with no generation_config.json
   thinking        {dialect: {detect: {all: [...], none: [...]}, default,
                   native: [[ladder level, native name, template kwargs]]}}
                   -- keyed by CHAT-TEMPLATE DIALECT, not architecture: one

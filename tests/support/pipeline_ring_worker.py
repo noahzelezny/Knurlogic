@@ -15,6 +15,10 @@
                                also the same split with no head anywhere
     mtp <always> tensor qwen4_exp
                                the same on the tiny qwen4_exp and its head
+    mtp <always> pipeline mistral5 <counts> <rows> <drafting>
+                               the tiny Mistral 5 and its head cut by
+                               `counts`, `rows` prompts, `drafting` drafts a
+                               step; empty: no head on any rank, in either run
     dspark <split> <counts> <seeded> <engine> <family>
                                the tiny DeepSeek-V4 DSpark checkpoint (or,
                                `family` qwen, the tiny qwen3_5_moe one), rank
@@ -46,6 +50,9 @@ import os
 import sys
 
 import numpy as np
+
+#: the tiny models whose vocabulary is under the fixed tokens' range
+VOCAB = {"deepseek_v4": 64, "mistral5": 96}
 
 
 def build_glm():
@@ -82,6 +89,10 @@ def build_deepseek_v4():
 
 def build(family, seed=0, dtype="float32"):
     import importlib
+    if family == "mistral5":
+        # bf16, as released: its experts are MXFP4 whatever the rest is
+        from tests.support import mistral5_checkpoint
+        return mistral5_checkpoint.model()
     if family == "glm5_next":
         return build_glm()
     if family == "deepseek_v4":
@@ -125,8 +136,8 @@ def logits(link, out_path, family, counts):
     from knurlogic.engine.split import pipeline as PL
     ids = [5, 17, 3, 99, 42, 7, 64, 11, 23]
     then = [31, 104, 331, 32, 439, 214]
-    if family == "deepseek_v4":                 # its vocabulary is 64
-        ids, then = [t % 64 for t in ids], [t % 64 for t in then]
+    vocab = VOCAB.get(family, 512)
+    ids, then = [t % vocab for t in ids], [t % vocab for t in then]
     bits = os.environ.get("KNURLOGIC_KV_BITS")
 
     def built():
@@ -161,8 +172,8 @@ def pcache(link, out_path, family, save, load, root):
     from knurlogic.engine.split import pipeline as PL
     ids = [5, 17, 3, 99, 42, 7, 64, 11, 23, 8, 2, 41]
     then = [31, 104, 331, 32]
-    if family == "deepseek_v4":
-        ids, then = [t % 64 for t in ids], [t % 64 for t in then]
+    vocab = VOCAB.get(family, 512)
+    ids, then = [t % vocab for t in ids], [t % vocab for t in then]
     key = LY.shard_key(f"/nonexistent/{family}")
     root = Path(root)
 
@@ -234,9 +245,30 @@ def pcache(link, out_path, family, save, load, root):
 def _tiny_with_head(vocab, family="qwen3_5"):
     if family == "qwen4_exp":
         return _tiny_flash_next_with_head(vocab)
+    if family == "mistral5":
+        return _tiny_mistral5_with_head(vocab)
     sys.path.insert(0, os.path.dirname(__file__))
     from test_batch_drafting import _tiny
     return _tiny(vocab)
+
+
+def _tiny_mistral5_with_head(vocab):
+    """test_mistral5_mtp's trunk (its tokens hang on its history) in bf16,
+    with a random head read from the maker's layout."""
+    import tempfile
+    from pathlib import Path
+
+    import mlx.core as mx
+    from test_mistral5_mtp import _head, _prompts, _trunk
+
+    from tests.support import mistral5_checkpoint
+    params = dict(mistral5_checkpoint.params(), vocab_size=vocab)
+    model = _trunk(params)
+    model.set_dtype(mx.bfloat16)
+    with tempfile.TemporaryDirectory() as d:
+        head = _head(model, params, Path(d))
+        mx.eval(getattr(head, "head", head).m.parameters())   # chained or not
+    return model, head, _prompts(3)
 
 
 def _tiny_flash_next_with_head(vocab):
@@ -269,7 +301,8 @@ def _tiny_flash_next_with_head(vocab):
     return model, head, prompts
 
 
-def mtp(link, out_path, always, split_kind="pipeline", family="qwen3_5"):
+def mtp(link, out_path, always, split_kind="pipeline", family="qwen3_5",
+        counts="1,3", rows="3", drafting="1"):
     import mlx.core as mx
 
     from knurlogic.engine.mtp.batch_generator import MTPBatchGenerator
@@ -277,7 +310,13 @@ def mtp(link, out_path, always, split_kind="pipeline", family="qwen3_5"):
     from knurlogic.engine.split import tensor as T
     if always:
         os.environ["KNURLOGIC_MTP_BATCH_MAX_ROWS"] = "8"
+    chain = int(drafting or 1)
+    os.environ["KNURLOGIC_MTP_CHAIN"] = str(chain)
     vocab, max_tokens = (8, 40) if always else (512, 40)
+
+    def tiny():
+        model, head, prompts = _tiny_with_head(vocab, family)
+        return model, head if drafting else None, prompts[:int(rows)]
 
     def drive(gen, prompts, coord=None):
         """Insert every prompt, step until all finish. With `coord`, rank
@@ -307,7 +346,7 @@ def mtp(link, out_path, always, split_kind="pipeline", family="qwen3_5"):
 
     whole = None
     if link.rank == 0:
-        model, head, prompts = _tiny_with_head(vocab, family)
+        model, head, prompts = tiny()
         whole, _ = drive(MTPBatchGenerator(model, head, stats={},
                                            prefill_step_size=16), prompts)
     tensor = split_kind == "tensor"
@@ -320,20 +359,23 @@ def mtp(link, out_path, always, split_kind="pipeline", family="qwen3_5"):
         gen = MTPBatchGenerator(model, None, stats={}, prefill_step_size=16)
         baseline, _ = drive(gen, prompts,
                             PL.coordinate(gen, link.group, drafting=False))
-    model, head, prompts = _tiny_with_head(vocab, family)
+    model, head, prompts = tiny()
     if tensor:
         T.shard(model, link.group)
     else:
-        PL.split(model, link.group, PL.bounds_of([1, 3]))
+        PL.split(model, link.group,
+                 PL.bounds_of([int(c) for c in counts.split(",")]))
     stats = {}
     gen = MTPBatchGenerator(model, head if link.rank == 0 else None,
                             stats=stats, prefill_step_size=16)
     if link.rank > 0:
+        if chain > 1:           # as follower.follow, told by HeadAgreement
+            gen.follow_block(chain, [])
         if tensor:
             gen.mirror_hidden()
         else:
             PL.silence(gen)
-    coord = PL.coordinate(gen, link.group, drafting=True)
+    coord = PL.coordinate(gen, link.group, drafting=bool(drafting))
     split, steps = drive(gen, prompts, coord)
     counts = mx.distributed.all_gather(
         mx.array([coord.calls["b0"], coord.calls["b1"], coord.calls["b2"],

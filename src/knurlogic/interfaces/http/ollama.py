@@ -15,8 +15,9 @@ from __future__ import annotations
 import json
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
+
+from knurlogic.machine.artifact import read_config
 
 from .dialect import BadRequest, image_part
 from .dialect import handler_over as handler_over_dialect
@@ -262,7 +263,7 @@ def handler_over(transport, model: str, generate: bool):
 
 def _config(path) -> dict:
     try:
-        return json.loads((Path(path) / "config.json").read_text())
+        return read_config(path)
     except (OSError, ValueError, TypeError):
         return {}
 

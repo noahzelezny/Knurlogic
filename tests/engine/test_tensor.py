@@ -817,6 +817,17 @@ def test_without_the_runtime_split_load_config_adds_nothing(tmp_path):
     assert load_config(a, g) is None
 
 
+def test_load_config_reads_a_release_with_no_config_json(tmp_path):
+    import json
+    import types
+
+    from knurlogic.engine.split.tensor import load_config
+    from tests.support import mistral5_checkpoint as M5
+    (tmp_path / "params.json").write_text(json.dumps(M5.params()))
+    g = types.SimpleNamespace(rank=lambda: 0, size=lambda: 2)
+    assert load_config(tmp_path, g) is None
+
+
 def test_a_module_the_runtime_split_is_not_cut_again():
     import types
 

@@ -38,6 +38,10 @@ RUNGS = {
 #: too (Gemma 4: a step ending in a tool result continues inside a model
 #: turn, so a marker beside the generation prompt alone was lost there)
 ON_IN_HISTORY = {"gemma_toggle"}
+#: templates whose level stays where the maker writes it, between the system
+#: prompt and the first turn: Mistral 5's is a control-token block, and no
+#: other place has been tried on the weights (its templates/PROVENANCE.md)
+LEVEL_IN_PLACE = {"mistral5"}
 
 
 def _template(rung):
@@ -545,6 +549,8 @@ def test_a_thinking_level_changes_only_what_follows_the_conversation(name):
     from knurlogic.engine import templates
     text = templates.text(name)
     first, last_user = _first_difference(text, T.detect(text)[1])
+    if name in LEVEL_IN_PLACE:
+        last_user = _render_conversation(text, {}).index("SYSTEM-PROMPT")
     assert first >= last_user, (
         f"{name}: levels differ at character {first}, inside the "
         f"conversation (it ends at {last_user})")
@@ -704,7 +710,7 @@ def test_a_request_during_load_still_gets_its_level(monkeypatch):
     T._disk_tok.clear()
     loads = []
     monkeypatch.setattr(mlx_lm.utils, "load_tokenizer",
-                        lambda p: loads.append(p) or _Qwen38Tok())
+                        lambda p, *a, **k: loads.append(p) or _Qwen38Tok())
     kwargs, rep = T.translate({"reasoning_effort": "none"}, None)
     assert kwargs == {"enable_thinking": False}
     assert rep["applied"] == "off"

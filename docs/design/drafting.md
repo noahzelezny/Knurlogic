@@ -38,6 +38,33 @@ acceptance 0.8516 pooled over 12 prompts x 128 tokens (q6 head, 2.7bpw
 trunk) and 1.05x end-to-end WITHOUT the absorbed-MLA shim. Neither number
 has been measured on a cluster.
 
+## src/knurlogic/engine/families/mistral5/heads/mistral5.py
+
+One block (sparse MQA, then the MoE) on a single stream, applied again on its
+own output for each further draft; the maker's `mtp.depth` is 3
+(`KNURLOGIC_MTP_CHAIN`, "Chaining a one-token head" below).
+
+  where it is      in the trunk's own shards, as `mtp_*` tensors (the
+                   manifest's `bundled`). The trunk's load drops them; the
+                   head reads them again from the same files. A
+                   `mtp-head-q6.safetensors` beside the model goes first.
+  what it reads    the trunk's hidden state after its three residual streams
+                   are read into one, through the trunk's final norm, and the
+                   next token's embedding. A further draft reads the head's
+                   own output, already normed: no trunk norm.
+  Nano and Flash   with `mtp.shortcut_moe` (Nano) the routed experts read the
+                   block's input; without it (Flash) what the shared expert
+                   reads.
+  cache semantics  "record": while a verify runs, the GDP mixer leaves how to
+                   rebuild its state at a prefix of it, so a rejected draft
+                   rolls back without a replay (architecture edit 7).
+
+Measured on Nano (M3 Ultra, 2026-12-24, three prompts of 300 tokens, served):
+one draft a step, 66% accepted, 37-39 tok/s, 51 over three rows; three a
+step, the maker's depth and this family's default (`chain` in the manifest),
+43-46 and 62. The prompt chunk also differed between the two runs (512, 2048).
+Drafting off was not timed on its own; Flash is not measured.
+
 ## src/knurlogic/engine/families/qwen/heads/qwen35.py
 
 Structurally far simpler than the qwen4_exp head: this architecture has a
@@ -340,9 +367,10 @@ outputs reach rank 0 through `pipeline.carry`
 ### Chaining a one-token head (head_base.ChainHead)
 
 `KNURLOGIC_MTP_CHAIN=k` (1 to 4, `block_loop.chain_size`; read at serve
-start, anything else refused) binds a one-token head that has
+start, anything else refused; unset, the family's `chain`, 1 for most)
+binds a one-token head that has
 `chain_hidden` (qwen3_5's, `registry.chained`) as a ChainHead drafting k
-tokens a step, and BlockBatch runs it. 1, the default, binds the head
+tokens a step, and BlockBatch runs it. 1 binds the head
 itself: the one-token loop, unchanged step for step.
 
   first draft   the one-token head's: its output at the last committed

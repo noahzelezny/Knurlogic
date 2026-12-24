@@ -2,6 +2,8 @@
 
 Status: built and released for qwen3_5, qwen3_5_moe, qwen4_exp, glm5_next
 and gemma4 (DeepSeek-V4-Flash-Vision-Exp: [deepseek-vision.md](deepseek-vision.md)).
+Built for mistral5, not run on its real weights
+(`engine/families/mistral5/vision/PROVENANCE.md`).
 
 ## Problem and goal
 

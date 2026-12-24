@@ -16,7 +16,7 @@
     "PERF102": 1,
     "PERF203": 21,
     "PERF401": 21,
-    "PERF403": 3,
+    "PERF403": 2,
     "PIE804": 1,
     "PIE807": 5,
     "PIE808": 1,
@@ -76,5 +76,5 @@
     "SIM300": 6,
     "SIM401": 1
   },
-  "duplicate_blocks": 12
+  "duplicate_blocks": 10
 }

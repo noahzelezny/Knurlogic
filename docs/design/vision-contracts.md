@@ -128,6 +128,7 @@ registry.FAMILIES = {
   "gemma4":      "knurlogic.engine.families.gemma4.vision:build",
   "glm5_next":   "knurlogic.engine.families.glm5.vision:build",
   "deepseek_v4": "knurlogic.engine.families.deepseek.vision:build",
+  "mistral5":    "knurlogic.engine.families.mistral5.vision:build",
 }
 registry.build(model_type, model_path, text_model, config=None) -> Family | None
 ```
@@ -171,8 +172,8 @@ ImageStore(max_bytes=DEFAULT_MAX_BYTES)        # 256 MiB
 ## Images
 
 ```python
-images.decode(src: str | bytes, *, allow_paths=False) -> PIL.Image  # RGB, clamped
-images.load(src, *, allow_paths=False) -> (PIL.Image, sha)
+images.decode(src: str | bytes, *, allow_paths=False, background=None) -> PIL.Image  # RGB, clamped
+images.load(src, *, allow_paths=False, background=None) -> (PIL.Image, sha)
 images.pixel_sha(img) -> str
 images.clamp(img, max_pixels=None) -> PIL.Image
 MAX_BYTES = 32 MiB   BOMB_PIXELS = 89_478_485   MAX_DECODE_PIXELS = 4096 * 4096
@@ -185,7 +186,9 @@ MAX_BYTES = 32 MiB   BOMB_PIXELS = 89_478_485   MAX_DECODE_PIXELS = 4096 * 4096
   downscaled (BICUBIC, aspect kept) before hashing. All refusals raise
   `ImageRejected` (400).
 * Normalisation = mlx-vlm 0.6.17 `utils.load_image` (EXIF transpose, RGB),
-  held by the `p0_load_image` golden.
+  held by the `p0_load_image` golden. It drops an alpha channel;
+  `background` (a family's `ALPHA_BACKGROUND`) lays the image on a colour
+  instead.
 
 ## Errors
 

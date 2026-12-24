@@ -76,7 +76,7 @@ def bind_head(model_path: str):
         DRAFT.update(on=False, why=f"{type(e).__name__}: {e}")
         return None
     DRAFT.update(head=head, spec=spec, on=True,
-                 sidecar={"name": found.path.name,
+                 sidecar={"name": found.name,
                           "bytes": found.bytes_on_disk},
-                 why=f"{found.path.name}, {found.gib:.2f} GiB")
+                 why=f"{found.name}, {found.gib:.2f} GiB")
     return head
