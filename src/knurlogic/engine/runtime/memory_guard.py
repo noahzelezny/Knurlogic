@@ -379,7 +379,7 @@ class MemoryGuard:
         if ctx >= 1024 and spike > 0 and x > 0 \
                 and transients.record(self._tx.setdefault(kind, {}), x, spike) \
                 and self._tx_home is not None:
-            transients.save(*self._tx_home, self._tx)
+            transients.save(*self._tx_home, self._tx, self._span_fn())
         if grew:
             logger.info("a %s step's transient measured at %.2f GiB over "
                         "%d tokens of context%s", kind, spike / GIB, ctx,

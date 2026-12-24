@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from knurlogic.interfaces.page import loads as page_loads
 from knurlogic.interfaces.page import peers as page_peers
 from knurlogic.interfaces.page import router as page_router
+from knurlogic.interfaces.page import running as page_running
 
 
 def peer(name, host, state="answering", port=8899):
@@ -151,3 +152,17 @@ def test_a_peer_may_only_offer_endpoints_on_its_own_address():
     assert _peer_where("http://203.0.113.101:80", "192.0.2.2") == ""
     assert _peer_where("file:///etc/passwd", "192.0.2.2") == ""
     assert _peer_where("", "192.0.2.2") == ""
+
+
+def test_a_peers_model_that_is_down_is_listed():
+    """Its page tracks a crashed model as `recovery`; left out of the survey,
+    /running.json here did not show it and nothing could stop its relaunch."""
+    down = {"name": "Qwen", "port": 8097, "state": "failed",
+            "recovery": {"state": "failed"}}
+    [m] = page_peers.peer_residency(
+        Peers(peer("M4", "192.0.2.2")),
+        fetch=lambda url, t: {"resident": [], "recovery": [down, "junk"]})
+    [row] = page_running.models_across({"peers": [m]}, "Here")
+    assert (row["machine"], row["name"], row["port"], row["state"]) == (
+        "M4", "Qwen", 8097, "failed")
+    assert row["recovery"] == {"state": "failed"}

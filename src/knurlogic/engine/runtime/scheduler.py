@@ -743,6 +743,9 @@ class Scheduler(MemoryGuard, PromptCacheCommands):
                                  getattr(self.host, "cache_layout", None))
         self._tx_home = (path, ident, var)
         self._tx = transients.load(path, ident, var)
+        if (span := self._span_fn()) is not None:
+            # lines saved before spans were read without it by fit's room
+            transients.save(path, ident, var, self._tx, span)
 
     def _window(self) -> tuple:
         """(KNURLOGIC_CONTEXT_LENGTH or 0, the context window _insert

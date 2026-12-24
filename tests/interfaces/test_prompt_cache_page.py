@@ -179,3 +179,48 @@ def test_the_client_headers_go_up_with_a_chat():
                     "Authorization": "no"})
     assert page_router._client_headers(h) == {"X-Client-Session": "c1",
                                               "X-Cache-Retain": "pin"}
+
+
+def _two_copies(monkeypatch):
+    """`flash` on this Mac and on the peer "Laptop B"."""
+    near, far = "http://127.0.0.1:8081", "http://192.0.2.2:8081"
+    monkeypatch.setitem(page_peers.PEER_TARGETS, far,
+                        {"relay": "http://192.0.2.2:8899",
+                         "machine": "Laptop B"})
+    monkeypatch.setattr(page_router, "instances",
+                        lambda fetch=None, ttl=5.0: {"flash": [near, far]})
+    return {"flash": near}
+
+
+def test_a_named_machine_picks_the_copy(monkeypatch):
+    t = _two_copies(monkeypatch)
+    far = "http://192.0.2.2:8899/peer/v1/prompt-cache"
+    on_b = {"X-Knurlogic-Machine": "laptop b"}
+    plain = json.dumps({"model": "flash", "session": "pm"}).encode()
+    at = json.dumps({"model": "flash@Laptop B", "session": "pm"}).encode()
+    # by header, and by name: the peer's server knows the plain id
+    for body, headers in ((plain, on_b), (at, None)):
+        _, sent = _run(monkeypatch, t, "POST", "/v1/prompt-cache/park",
+                       body=body, headers=headers)
+        [(url, method, up)] = sent
+        assert (url, method) == (far + "/park", "POST")
+        assert json.loads(up) == {"model": "flash", "session": "pm"}
+    _, sent = _run(monkeypatch, t, "GET", "/v1/prompt-cache",
+                   query={"model": ["flash@Laptop B"]})
+    assert sent == [(far + "?model=flash", "GET", None)]
+    # no model named: the only one on that machine
+    _, sent = _run(monkeypatch, t, "GET", "/v1/prompt-cache", headers=on_b)
+    assert sent == [(far + "?model=flash", "GET", None)]
+    # no machine named: this Mac's
+    _, sent = _run(monkeypatch, t, "POST", "/v1/prompt-cache/park",
+                   body=plain)
+    assert sent == [("http://127.0.0.1:8081/v1/prompt-cache/park", "POST",
+                     plain)]
+
+
+def test_a_machine_without_the_model_is_a_404_not_this_macs_copy(monkeypatch):
+    t = _two_copies(monkeypatch)
+    h, sent = _run(monkeypatch, t, "POST", "/v1/prompt-cache/drop",
+                   body=b'{"model": "flash", "session": "pm"}',
+                   headers={"X-Knurlogic-Machine": "Laptop C"})
+    assert h.code == 404 and "Laptop C" in str(h.doc()) and not sent

@@ -133,6 +133,37 @@ def test_the_fit_counts_a_saved_prefill_line():
     assert need <= got["left_bytes"]
 
 
+def _span(ctx):
+    """The form both families that name a prefill span have."""
+    return min(ctx, 2048) + ctx * 4 // 256
+
+
+def test_a_saved_span_reads_back_as_the_models_own(tmp_path, monkeypatch):
+    monkeypatch.setattr("knurlogic.machine.artifact.identity",
+                        lambda p: "id-a")
+    m, var = tmp_path / "m", transients.variant(None)
+    transients.save(m, "id-a", var, _lines(prefill=[(4096, GIB)]), _span)
+    _reread()
+    got = transients.saved_span(transients.for_model(m))
+    for ctx in (300, 1000, 2048, 5000, 30_000, 339_141, 1_000_000):
+        assert abs(got(ctx) - _span(ctx)) <= 5, ctx
+    # the guard's own lines stay the two it knows
+    assert transients.load(m, "id-a", var) == _lines(prefill=[(4096, GIB)])
+    transients.save(m, "id-a", var, _lines(prefill=[(4096, GIB)]))
+    assert transients.saved_span(transients.for_model(m)) is None
+
+
+def test_the_room_counts_only_the_span_a_prompt_chunk_reads():
+    """Mistral 5 Nano on a 96 GB Mac: 21 GiB left, a 6 GB prefill step
+    measured. Keyed by the whole context the room read 8k tokens, where the
+    guard, keyed by the span, admits hundreds of thousands."""
+    lines = _lines(prefill=[(2108, 2712561535), (8532, 6004392250)])
+    left, per = 22394015014, 10240
+    whole = fit._tokens_beside(left, per, lines["prefill"], 2048)
+    spanned = fit._tokens_beside(left, per, lines["prefill"], 2048, _span)
+    assert whole < 10_000 and 250_000 < spanned < 400_000
+
+
 def test_room_for_reads_the_lines_saved_for_the_folder(tmp_path,
                                                        monkeypatch):
     monkeypatch.setattr("knurlogic.machine.artifact.identity",
@@ -143,5 +174,9 @@ def test_room_for_reads_the_lines_saved_for_the_folder(tmp_path,
     transients.save(m, "id-a", transients.variant(None),
                     _lines(prefill=[(4096, GIB), (400_000, 4 * GIB)]))
     _reread()
-    assert fit.room_for(40 * GIB, CFG, 64 * GIB,
-                        path=m)["tokens"] < without["tokens"]
+    keyed_whole = fit.room_for(40 * GIB, CFG, 64 * GIB, path=m)["tokens"]
+    assert keyed_whole < without["tokens"]
+    transients.save(m, "id-a", transients.variant(None),
+                    _lines(prefill=[(4096, GIB), (400_000, 4 * GIB)]), _span)
+    assert keyed_whole < fit.room_for(40 * GIB, CFG, 64 * GIB,
+                                      path=m)["tokens"]

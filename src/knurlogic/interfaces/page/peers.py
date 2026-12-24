@@ -241,11 +241,13 @@ def peer_residency(peers, timeout: float = PEER_LOADED_S,
                     rows.append(dict(r, machine=p.name or p.host,
                                      where=_peer_where(r.get("where"),
                                                        p.host)))
-            js = [clean(j) for j in doc.get("jobs") or []
-                  if isinstance(j, dict)]
+            js, down = ([clean(d) for d in doc.get(k) or []
+                         if isinstance(d, dict)]
+                        for k in ("jobs", "recovery"))
             out[p.key] = {"machine": p.name or p.host, "address": p.key,
                           "id": getattr(p, "id", ""), "resident": rows,
-                          "jobs": js, "loads": doc.get("loads") or []}
+                          "jobs": js, "recovery": down,
+                          "loads": doc.get("loads") or []}
         # peer survey: one peer's failure is its row's error; the others are still
         # listed
         except Exception as e:

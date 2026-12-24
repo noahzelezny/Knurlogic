@@ -9,7 +9,7 @@ Headroom is an input: a byte count from machine/, never measured here.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from knurlogic.machine.artifact import Artifact, safetensors_header
 from knurlogic.machine.units import GIB, gib
@@ -437,7 +437,8 @@ def context_room(working_set_bytes: int, weights_bytes: int,
     tokens = left // per if per else 0
     prefill = (lines or {}).get("prefill")
     if tokens and prefill:
-        tokens = _tokens_beside(left, per, prefill, _prefill_chunk(cfg, tc))
+        tokens = _tokens_beside(left, per, prefill, _prefill_chunk(cfg, tc),
+                                transients.saved_span(lines or {}))
     small = left < 2 * GIB or bool(per and window and tokens < window / 5)
     # the step margin is kept free like a rank's (rank_margin): weights that
     # fill the budget "fit" only until the first request swaps
@@ -455,14 +456,16 @@ def _prefill_chunk(cfg: dict, tc: dict) -> int:
     return measured.prefill_chunk_for(mt)[0]
 
 
-def _tokens_beside(left: int, per: int, prefill: dict, chunk: int) -> int:
+def _tokens_beside(left: int, per: int, prefill: dict, chunk: int,
+                   span: Callable[[int], int] | None = None) -> int:
     """The most tokens t with t x per + the prefill line at t (chunk
-    `chunk`) within `left`: the line rises with t, so a bisection."""
+    `chunk`, the model's `span`) within `left`: the line rises with t, so a
+    bisection."""
     lo, hi = 0, left // per
     while lo < hi:
         t = (lo + hi + 1) // 2
         need = t * per + transients.line(
-            prefill, transients.prefill_x(t, chunk))
+            prefill, transients.prefill_x(t, chunk, span))
         lo, hi = (t, hi) if need <= left else (lo, t - 1)
     return lo
 

@@ -9,9 +9,11 @@ lines persist in <cache_dir>/transients.json (machine/disk_cache) keyed by
 the model's folder and stamped with its identity (machine/artifact: the
 weight files), one entry per variant -- the KV precision and this rank's
 part of a split (tensor or pipeline, a pipeline stage's layer range
-included), both of which change what a step holds. The knurlogic
-version is not in the key: it changes with every deploy, and the guard
-keeps the largest sample per bucket, so a stale line errs high.
+included), both of which change what a step holds. The model's prefill
+span is saved beside them, so the room is read with the guard's key before
+the model is loaded. The knurlogic version is not in the key: it changes
+with every deploy, and the guard keeps the largest sample per bucket, so a
+stale line errs high.
 """
 
 from __future__ import annotations
@@ -31,6 +33,11 @@ UNIT_CHUNK = 512
 
 KINDS = ("decode", "prefill")
 
+#: where a model's prefill span is sampled when saved: a line between powers
+#: of two is the span itself for min(ctx, 2048) + ctx x a constant, the form
+#: both families that name one have
+SPAN_AT = tuple(2 ** k for k in range(9, 21))
+
 
 def empty() -> dict:
     """Two lines with no samples."""
@@ -44,11 +51,15 @@ def prefill_x(ctx: int, chunk: int,
     GLM-5.3's latent prefill reads at most index_topk keys a query: keyed
     by the whole context, one 2.7k-token warm-up carried in proportion
     refused a 339k-token prompt even at chunk 128."""
+    return _span_at(span, ctx) * int(chunk) // UNIT_CHUNK
+
+
+def _span_at(span: Callable[[int], int] | None, ctx: int) -> int:
+    """`span` at `ctx`; all of it with no span, or one that raises."""
     try:
-        c = int(span(ctx)) if span is not None else ctx
+        return int(span(ctx)) if span is not None else ctx
     except Exception:  # a model's hint must never fail the guard
-        c = ctx
-    return c * int(chunk) // UNIT_CHUNK
+        return ctx
 
 
 def line(samples: dict, x: int) -> int:
@@ -111,40 +122,42 @@ def _valid(v) -> bool:
 _DISK = DiskCache("transients.json", valid=_valid)
 
 
-def _parse(entry) -> dict:
-    """An entry's lines, {kind: [[x, bytes], ...]} -> two lines; a
+def _parse(entry, kinds: tuple = KINDS) -> dict:
+    """An entry's lines, {kind: [[x, bytes], ...]} -> a line per kind; a
     malformed entry is no lines, said once."""
-    out = empty()
+    out: dict = {k: {} for k in kinds}
     try:
-        for kind in KINDS:
+        for kind in kinds:
             for x, y in entry.get(kind, []):
                 if int(x) > 0 and int(y) > 0:
                     record(out[kind], int(x), int(y))
     except (TypeError, ValueError, AttributeError):
         logger.warning("ignoring malformed transient lines in %s",
                        _DISK.name)
-        return empty()
+        return {k: {} for k in kinds}
     return out
 
 
-def load(path, ident: str, var: str) -> dict:
+def load(path, ident: str, var: str, kinds: tuple = KINDS) -> dict:
     """The lines saved for the model at `path` with identity `ident`, in
     variant `var`; empty when none (another identity's are not these)."""
-    if not ident:
-        return empty()
-    saved = _DISK.get(str(Path(path)), ident) or {}
-    return _parse(saved.get(var, {}))
+    saved = (_DISK.get(str(Path(path)), ident) or {}) if ident else {}
+    return _parse(saved.get(var, {}), kinds)
 
 
-def save(path, ident: str, var: str, lines: dict) -> None:
-    """Store `lines` for the model; written after a short quiet spell
-    (DiskCache), so a run of new samples is one write."""
+def save(path, ident: str, var: str, lines: dict,
+         span: Callable[[int], int] | None = None) -> None:
+    """Store `lines` for the model, and its prefill `span` when it has one;
+    written after a short quiet spell (DiskCache), so a run of new samples
+    is one write."""
     if not ident:
         return
     key = str(Path(path))
     entry = dict(_DISK.get(key, ident) or {})
     entry[var] = {k: sorted([x, y] for x, y in lines.get(k, {}).values())
                   for k in KINDS}
+    if span is not None:
+        entry[var]["span"] = [[c, _span_at(span, c)] for c in SPAN_AT]
     _DISK.put(key, ident, entry)
 
 
@@ -155,6 +168,12 @@ def flush() -> None:
 
 def for_model(path, kv_bits=None) -> dict:
     """The lines saved for the model folder at `path`, served whole on
-    one Mac at `kv_bits`."""
+    one Mac at `kv_bits`, with its "span" line (saved_span)."""
     from knurlogic.machine.artifact import identity
-    return load(path, identity(path), variant(kv_bits))
+    return load(path, identity(path), variant(kv_bits), (*KINDS, "span"))
+
+
+def saved_span(lines: dict) -> Callable[[int], int] | None:
+    """The prefill span saved with `lines` (for_model), None without one."""
+    pts = lines.get("span")
+    return (lambda ctx: line(pts, ctx)) if pts else None

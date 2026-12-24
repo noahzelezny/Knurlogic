@@ -11,6 +11,7 @@ engine/prompt_cache/transfer.py)."""
 
 from __future__ import annotations
 
+import json
 import os
 from urllib.parse import quote
 
@@ -33,7 +34,9 @@ def prompt_cache_forward(handler, method: str, path: str, query: dict,
     """GET /v1/prompt-cache, POST /v1/prompt-cache/{save,drop,pin,park} on
     the page: forwarded to the model server on this machine that serves the
     model named by a "model" query or body field; with none named, the only
-    one; several and none named is a 400 listing them. Refused first
+    one; several and none named is a 400 listing them. A model running on
+    two Macs: `<id>@<machine>` or the X-Knurlogic-Machine header picks one,
+    as for a chat (router.route), else this Mac's. Refused first
     unless the caller passes the peer gate (no Origin; loopback,
     Thunderbolt or a --peer address), as the load routes do. `send`: (url, method, body)
     -> (status, doc), for tests."""
@@ -44,26 +47,25 @@ def prompt_cache_forward(handler, method: str, path: str, query: dict,
     if refused:
         send_json(handler, *refused)
         return
-    model = router.requested_model(query, body)
-    table = router.local_models(fetch)
+    asked = router.requested_model(query, body)
+    model, machine = router.split_instance(asked)
+    machine = machine or (handler.headers.get(router.MACHINE_HEADER)
+                          or "").strip()
+    if machine:
+        table = {m: b for m, bs in router.instances(fetch).items()
+                 if (b := router.pick(bs, machine))}
+    else:
+        table = router.local_models(fetch)
     if model is not None:
         base = router.resolve(table, model)
+        if base is None and not machine:
+            base = router.resolve(router.routable(fetch), model)
         if base is None:
-            # a peer's model: its page's relay, like a chat (the peer
-            # resolves the name again against the servers it started)
-            far = router.resolve(router.routable(fetch), model)
-            if far is not None and peers.PEER_TARGETS.get(far) is not None:
-                q = f"?model={quote(str(model))}" \
-                    if method == "GET" else ""
-                code, doc = (send or router.send_up)(
-                    peers.upstream(far, path) + q, method,
-                    body if method == "POST" else None)
-                send_json(handler, code, doc)
-                return
             here = sorted(set(table) | set(router.routable(fetch)))
+            where = f"on {machine!r}" if machine else "here or on a peer"
             send_json(handler, 404, router.api_error(
                 "not_found_error",
-                f"no running model {model!r} here or on a peer; "
+                f"no running model {model!r} {where}; "
                 f"running: {', '.join(here) or 'none'}", models=here))
             return
     else:
@@ -76,9 +78,28 @@ def prompt_cache_forward(handler, method: str, path: str, query: dict,
                 models=sorted(table)))
             return
         base = bases.pop()
-    code, doc = (send or router.send_up)(base + path, method,
-                                   body if method == "POST" else None)
+    if asked != model and method == "POST":
+        body = _named(body, model)
+    q = ""
+    if peers.PEER_TARGETS.get(base) is not None and method == "GET":
+        # the peer's page resolves the name again, against its own servers
+        name = model or next(m for m, b in table.items() if b == base)
+        q = f"?model={quote(str(name))}"
+    code, doc = (send or router.send_up)(
+        peers.upstream(base, path) + q, method,
+        body if method == "POST" else None)
     send_json(handler, code, doc)
+
+
+def _named(body: bytes, model: str) -> bytes:
+    """`body` naming `model`, without the machine the client put after it:
+    the server that answers knows its plain id."""
+    try:
+        doc = json.loads(body or b"{}")
+    except ValueError:
+        return body
+    return json.dumps(dict(doc, model=model)).encode() \
+        if isinstance(doc, dict) else body
 
 
 # --- pieces of saved entries, between machines -----------------------------

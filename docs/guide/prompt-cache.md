@@ -59,7 +59,9 @@ All endpoints are on the page (`http://localhost:8899`) or the model's own
 port, from the Mac itself only (loopback). The page forwards to the Mac
 that runs the model, also when that is another Mac in your cluster. With
 several models loaded, name one: `"model": "<id>"` in the body (or
-`?model=` for GET).
+`?model=` for GET). A model running on two Macs has a cache on each: name
+the Mac as for a chat, `<id>@<machine>` or the `X-Knurlogic-Machine` header;
+without it, this Mac's.
 
 ```bash
 curl -X POST localhost:8899/v1/prompt-cache/save -d '{"session": "pm-1"}'

@@ -917,6 +917,29 @@ def test_a_sparse_model_keys_its_prefill_by_what_a_chunk_reads():
     assert server(wrapped)._prefill_x(339141, 512) == 2048 + 339141 // 72
 
 
+def test_a_load_saves_the_models_span_beside_lines_saved_without_it(
+        tmp_path, monkeypatch):
+    """So the room a page shows before the next load is keyed as the guard
+    is, for a model measured before spans were saved."""
+    from knurlogic.engine.runtime.scheduler import Scheduler
+    from knurlogic.tuning import transients
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr(transients._DISK, "file", None)
+    monkeypatch.setattr("knurlogic.machine.artifact.identity", lambda p: "i")
+    path = tmp_path / "m"
+    path.mkdir()
+    old = _samples(prefill=[(8192, MG.GIB)])
+    transients.save(path, "i", transients.variant(None), old)
+    model = type("M", (), {"prefill_span": staticmethod(
+        lambda ctx: min(ctx, 2048) + ctx // 64)})()
+    s = Scheduler(Host(model, Tok({})))
+    s._load_lines(str(path))
+    assert s._tx == old
+    saved = transients.for_model(path)
+    assert saved["prefill"] == old["prefill"]
+    assert transients.saved_span(saved)(64_000) == 3048
+
+
 def test_glm_prefill_span_reads_its_config():
     import json
     from pathlib import Path
