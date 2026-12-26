@@ -51,6 +51,10 @@
     (tests/engine/test_mistral5_split.py); at a chunk of 128 and 1M tokens
     only the guard's floor covers the transient.
 15. `sanitize` drops the `mtp_*` tensors under either spelling of the trunk.
+16. `quantized_rows.py` (not upstream's; its arithmetic is mlx 0.32.3's
+    `qmv_fast`, MIT): the short block of edit 8 in one pass over an affine
+    matrix of 4, 6 or 8 bits, with the bits of single tokens. Other shapes and
+    modes keep edit 8's row each.
 
 ### Edits: arithmetic, to compute what the maker computes
 

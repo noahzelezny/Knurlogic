@@ -8,6 +8,7 @@ from ..base import create_attention_mask, create_ssm_mask
 from knurlogic.engine.gated_delta import recurrence
 from .config import TextConfig
 from .gdp import causal_silu, grouped_update, unit, unit_fp32
+from .quantized_rows import quantized_rows
 
 
 def _is_short_block(x):
@@ -28,6 +29,17 @@ class QuantizedLinear(nn.QuantizedLinear):
             return super().__call__(x)
         if mx.default_device() == mx.cpu:
             return _row_by_row(super().__call__, x)
+        if self.mode == "affine" and "bias" not in self:
+            out = quantized_rows(
+                x.flatten(0, 1),
+                self.weight,
+                self.scales,
+                self.biases,
+                self.group_size,
+                self.bits,
+            )
+            if out is not None:
+                return out.reshape(*x.shape[:2], -1)
         out = mx.gather_qmm(
             x[..., None, :],
             self.weight,

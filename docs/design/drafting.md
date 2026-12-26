@@ -64,7 +64,16 @@ one draft a step, 66% accepted, 37-39 tok/s, 51 over three rows; three a
 step, the maker's depth and this family's default (`chain` in the manifest),
 43-46 and 62. The prompt chunk also differed between the two runs (512, 2048).
 One request with drafting off: 35-39 tok/s, against 44-57 at three a step on
-the same five prompts. Flash is not measured.
+the same five prompts.
+
+A verify's cost is the trunk's: every projection gives a short block the bits
+of single tokens. On a quantized trunk that read each matrix once per token
+until `quantized_rows` (architecture/PROVENANCE.md edit 16). M4 Max,
+2026-12-25, before and after: Flash's last 28 layers and lm_head, 4 tokens a
+pass, 81 and 53 ms (1 token: 29); a 2.25-bit Nano with the maker's head,
+drafting 2 a step, 49 and 68 tok/s, against 46 without. The same bits as
+single tokens on Flash's real layers, on an M4 Max (24-51) and an M3 Ultra
+(0-23). Flash served over the two is not timed since.
 
 ## src/knurlogic/engine/families/qwen/heads/qwen35.py
 

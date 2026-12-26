@@ -10,6 +10,7 @@ written into anyone's `site-packages`.
 | file | upstream project | license |
 |---|---|---|
 | `mistral5/` (its tower, `vision.py`, from upstream's pixtral) | mlx-vlm at 07500b6f9e | MIT — Copyright (c) 2025 Prince Canuma |
+| the sums in `mistral5/quantized_rows.py` | mlx 0.32.3, `kernels/quantized.h` | MIT — Copyright © 2023 Apple Inc. |
 
 Some files carry no copyright header upstream; they are covered by their
 project's MIT license regardless, and are listed here so the obligation is
