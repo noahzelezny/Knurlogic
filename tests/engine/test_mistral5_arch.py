@@ -736,30 +736,3 @@ def test_vq_experts_run_whole_beside_the_makers(wide, tmp_path, monkeypatch):
         assert mx.allclose(got, want, rtol=0.02,
                            atol=0.02 * mx.abs(want).max().item()).item()
     assert _blocks_are_single_tokens(lm)
-
-
-def test_a_decode_step_starts_before_it_is_built(monkeypatch):
-    """A short block goes to the GPU a few layers at a time, a prompt chunk
-    in one piece; the numbers are the same."""
-    from mlx_lm.models.mistral5 import language
-    lm = M5.model().language_model
-    ids = mx.random.randint(0, 96, (1, 12))
-    started = []
-    real = mx.async_eval
-    monkeypatch.setattr(language.mx, "async_eval",
-                        lambda *a: started.append(a) or real(*a))
-
-    def run(every):
-        monkeypatch.setattr(language, "START_EVERY", every)
-        cache = lm.make_cache()
-        mx.eval(lm(ids[:, :9], cache=cache))
-        assert started == []
-        out = lm(ids[:, 9:], cache=cache)
-        mx.eval(out)
-        n = len(started)
-        started.clear()
-        return out, n
-    whole, none = run(100)
-    parts, some = run(1)
-    assert none == 0 and some == len(lm.layers)
-    assert mx.array_equal(whole, parts).item()

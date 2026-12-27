@@ -55,8 +55,6 @@
     `qmv_fast`, MIT): the short block of edit 8 in one pass over an affine
     matrix of 4, 6 or 8 bits, with the bits of single tokens. Other shapes and
     modes keep edit 8's row each.
-17. `Mistral5Model` starts a decode step's layers on the GPU a few at a time
-    (`START_EVERY`) while it builds the rest. The arithmetic is the same.
 
 ### Edits: arithmetic, to compute what the maker computes
 

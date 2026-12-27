@@ -12,6 +12,7 @@ pieces knurlogic's own server (engine/runtime, interfaces/http) builds on.
   weight_files.py  the one opener of an artifact's tensor files, and
                which files hold which tensors
   trunk.py     where things sit in a loaded model (core_of, unwrap, ...)
+  early_start.py  a decode step's first layers run while Python builds the rest
   packed.py    a packed layer's recipe, read off its tensors
   added_tokens.py  an artifact's added tokens (stdlib)
 

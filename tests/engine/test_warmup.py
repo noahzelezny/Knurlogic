@@ -116,3 +116,17 @@ def test_warm_up_prompt_fits_a_small_context_cap(monkeypatch):
 def test_warm_up_prompt_stays_chunk_wide_in_a_large_window(monkeypatch):
     assert _warm_prompt(monkeypatch, 4096, 0, 262144).count("Hello") == 1366
     assert _warm_prompt(monkeypatch, 4096, 0, 0).count("Hello") == 1366
+
+
+@pytest.mark.parametrize("layout, starts", [
+    (None, True), ({"split": "pipeline"}, True), ({"split": "tensor"}, False)])
+def test_a_load_starts_its_steps_early_but_on_a_tensor_split(
+        host, monkeypatch, layout, starts):
+    from knurlogic.engine.model import early_start
+    h, path = host
+    seen = []
+    monkeypatch.setattr(early_start, "start_early", seen.append)
+    h.cache_layout = layout
+    h.load(str(path))
+    assert h.state == "ready"
+    assert seen == ([h.model] if starts else [])

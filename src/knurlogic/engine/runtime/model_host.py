@@ -195,6 +195,7 @@ class ModelHost:
                 tv = time.monotonic()
                 self._bind_head(path)
                 self._bind_probe(path)
+                self._start_early()
                 logger.info("bound vision in %.1fs, the head in %.1fs",
                             tv - tb, time.monotonic() - tv)
                 # a split rank's load is done: the ranks waiting their
@@ -227,6 +228,14 @@ class ModelHost:
         self._warm_up()
         self.loaded_at = time.time()
         self._set("ready")
+
+    def _start_early(self) -> None:
+        """engine/model/early_start, on a whole model or a pipeline stage.
+        Not on a tensor split: its layers hold collectives, and a step cut
+        into parts there has not been run on a ring."""
+        if (self.cache_layout or {}).get("split") != "tensor":
+            from knurlogic.engine.model.early_start import start_early
+            start_early(self.model)
 
     def _warm_up(self) -> None:
         """Run `warm` once, in state "warming" (the page shows it so);
