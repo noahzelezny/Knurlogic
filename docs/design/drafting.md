@@ -73,7 +73,14 @@ until `quantized_rows` (architecture/PROVENANCE.md edit 16). M4 Max,
 pass, 81 and 53 ms (1 token: 29); a 2.25-bit Nano with the maker's head,
 drafting 2 a step, 49 and 68 tok/s, against 46 without. The same bits as
 single tokens on Flash's real layers, on an M4 Max (24-51) and an M3 Ultra
-(0-23). Flash served over the two is not timed since.
+(0-23). Flash served over the two (28 / 24 layers), off and 3 a step: 19.6 and
+28.5 tok/s; a trellis-coded build 18.5 and 23.9.
+
+A draft's cost was the lm_head's: 262144 words, 1.1 GiB read each time.
+`coarse_projection` scores them with a 2-bit copy and the best 16 again with
+the real rows, and the head's large bf16 matrices are packed to 6 bits. On
+Flash, M4 Max, 1 / 2 / 3 drafts: 5.1 / 9.9 / 14.7 ms before, 2.4 / 4.6 / 6.8
+after.
 
 ## src/knurlogic/engine/families/qwen/heads/qwen35.py
 

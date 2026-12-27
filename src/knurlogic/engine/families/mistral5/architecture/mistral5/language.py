@@ -236,6 +236,13 @@ class DecoderLayer(nn.Module):
         return self.ffn_connection.write(y, update)
 
 
+#: A decode step's layers are handed to the GPU this many at a time, so it
+#: works while Python builds the rest: building all of Flash's last 28 first
+#: left an M4 Max idle 2.5 ms of a 25 ms step, 3.5 of 47 at four tokens.
+#: 2 to 7 measured within 1 ms of each other.
+START_EVERY = 5
+
+
 class Mistral5Model(nn.Module):
     def __init__(self, config):
         super().__init__()
@@ -267,8 +274,11 @@ class Mistral5Model(nn.Module):
         )
         if cache is None:
             cache = [None] * len(self.layers)
-        for layer, entry in zip(self.layers, cache, strict=True):
+        short = x.shape[1] <= 8 and not self.training
+        for i, (layer, entry) in enumerate(zip(self.layers, cache, strict=True)):
             streams = layer(streams, entry, gdn_states, padding_mask)
+            if short and i % START_EVERY == START_EVERY - 1:
+                mx.async_eval(streams)
         return self.norm(self.wide_residual_readout(streams))
 
 

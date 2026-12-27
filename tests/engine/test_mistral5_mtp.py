@@ -9,6 +9,7 @@ Vocabulary 8, so a random head is rejected often and right sometimes.
 import json
 
 import pytest
+from mlx import nn
 
 mx = pytest.importorskip("mlx.core")
 
@@ -251,6 +252,32 @@ def test_the_head_is_read_from_the_makers_shards(params, tmp_path):
                               raw).item()
     assert mx.array_equal(ffn.router_biases,
                           w["mtp_layers.0.router_biases"]).item()
+
+
+def test_cheaper_drafts_change_no_token(params, tmp_path, monkeypatch):
+    """The coarse lm_head and the packed projections, which a tiny model is
+    too small for by itself, put on it: drafts still land, tokens stay."""
+    from mlx_lm.generate import BatchGenerator
+
+    from knurlogic.engine.families.mistral5.heads import mistral5 as heads
+    from knurlogic.engine.mtp import coarse_projection
+    from knurlogic.engine.mtp.batch_generator import MTPBatchGenerator
+    monkeypatch.setattr(coarse_projection, "MIN_BYTES", 0)
+    monkeypatch.setattr(coarse_projection, "WORDS", 2)
+    monkeypatch.setattr(heads, "PACK_FROM", 64)
+    monkeypatch.setenv("KNURLOGIC_MTP_BATCH_MAX_ROWS", "8")
+    monkeypatch.setenv("KNURLOGIC_MTP_CHAIN", "2")
+    model = _trunk(params)
+    model.set_dtype(mx.bfloat16)
+    head = _head(model, params, tmp_path)
+    assert head.head.coarse is not None
+    assert any(isinstance(m, nn.QuantizedLinear) for m in head.head.m.modules())
+    prompts = _prompts(1)
+    plain = _generate(BatchGenerator, model, prompts=prompts)
+    stats: dict = {}
+    assert _generate(MTPBatchGenerator, model, head, stats=stats,
+                     prompts=prompts) == plain
+    assert stats["accepted"] > 0
 
 
 def test_the_family_drafts_three_unless_told(params, tmp_path, monkeypatch):

@@ -4,7 +4,8 @@ further draft (the maker's `mtp.depth`, 3).
     h -> the trunk's final norm -> pre_fc_norm_hidden      hidden at t
     e -> pre_fc_norm_embedding                             token t + 1
     [e | h] -> fc -> sparse MQA -> MoE -> norm             one stream
-        -> the trunk's lm_head
+        -> the trunk's lm_head (a coarse copy of a large one:
+           engine/mtp/coarse_projection)
 
 The attention and the MoE are the trunk's own classes. With
 `mtp.shortcut_moe` (Nano) the routed experts read the block's input, before
@@ -26,6 +27,7 @@ import mlx.core as mx
 from mlx import nn
 
 from knurlogic.engine.model.trunk import text_model
+from knurlogic.engine.mtp.coarse_projection import CoarseProjection
 from knurlogic.engine.mtp.head_base import DraftHead, PackedSidecar
 
 #: the maker's top-level names -> the module's
@@ -33,6 +35,11 @@ _NAMES = {"mtp_norm_e": "pre_fc_norm_embedding",
           "mtp_norm_h": "pre_fc_norm_hidden",
           "mtp_linear": "fc",
           "mtp_norm": "norm"}
+#: Flash's bf16 projections are 0.5 GiB read per draft: at 6 bits the head
+#: took 1.2 ms for 1.8 (M4 Max) and changed 2% of 340 drafts, at 4 bits 10%
+PACK_BITS = 6
+#: ... and those narrower than this are left as shipped
+PACK_FROM = 1024
 #: what sits in the block beside its `ffn` (the maker keeps the MoE's
 #: tensors directly under the layer)
 _OUTSIDE_FFN = ("attention.", "attention_norm.", "ffn_norm.")
@@ -123,6 +130,7 @@ class Mistral5Head(DraftHead, PackedSidecar):
         self.lm_head = text.lm_head
         self.m = _Module(cfg, arch)
         self.m.eval()       # the trunk's inference kernels, not its training ops
+        self.coarse: CoarseProjection | None = None
 
     # ----------------------------------------------------------- weights
     def to_module(self, k: str) -> str:
@@ -132,12 +140,20 @@ class Mistral5Head(DraftHead, PackedSidecar):
         return k
 
     def load_weights(self, w: dict):
-        """Fill from the maker's `mtp_*` tensors, or a saved sidecar's."""
-        return super().load_weights(module_tensors(w, self.args))
+        """Fill from the maker's `mtp_*` tensors, or a saved sidecar's. The
+        large bf16 matrices are packed to PACK_BITS: they only draft."""
+        super().load_weights(module_tensors(w, self.args))
+        nn.quantize(self.m, group_size=64, bits=PACK_BITS,
+                    class_predicate=lambda _, x: isinstance(x, nn.Linear)
+                    and min(x.weight.shape) >= PACK_FROM
+                    and x.weight.shape[1] % 64 == 0)
+        mx.eval(self.m.parameters())
+        self.coarse = CoarseProjection.of(self.lm_head)
+        return self
 
     # ------------------------------------------------------------- draft
     def project(self, out):
-        return self.lm_head(out).astype(mx.float32)
+        return (self.coarse or self.lm_head)(out).astype(mx.float32)
 
     def _trunk(self, h_row, nxt_id, cache=None):
         """(the trunk's hidden before its final norm at t, token t + 1) ->

@@ -17,6 +17,7 @@ nothing else runs. Design: docs/design/drafting.md.
   binding.py          the head bound to the loaded model (DRAFT)
   registry.py         which head a family drafts with
   head_base.py        what every family's head shares (draft, graft, sidecar)
+  coarse_projection.py  a cheaper lm_head for drafts
   batch_generator.py  the batch engine, drafting with an MTP head
   batch_loop.py       one-token drafting over a batch
   block_loop.py       K-token block drafting over a batch (DSpark, chained)
