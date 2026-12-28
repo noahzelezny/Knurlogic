@@ -38,6 +38,7 @@ from mlx.utils import tree_flatten, tree_unflatten
 
 from knurlogic.engine.model import packed, weight_files
 from knurlogic.engine.model.trunk import text_model
+from knurlogic.engine.mtp import vq_experts
 from knurlogic.engine.mtp.caches import restore, snapshot
 
 #: the sidecar metadata key holding a graft head's recipe (VQ Lab's name)
@@ -244,6 +245,11 @@ class PackedSidecar(ABC):
     LABEL = "head"
     #: the module the sidecar fills (set by the subclass)
     m: nn.Module
+    #: the loaded trunk, as the loader returned it: its class leads to the
+    #: runtime VQ experts run on (set by the subclass)
+    model: nn.Module
+    #: {sidecar path: geometry} of VQ experts, from the sidecar's metadata
+    vq_modules: dict = {}
 
     @staticmethod
     def own_names(own: dict, k: str, *, back: bool = False) -> str:
@@ -267,8 +273,14 @@ class PackedSidecar(ABC):
 
     def _prepare(self, mw: dict) -> None:
         """Swap modules the sidecar packs in a non-mlx format (before the
-        quantize pass): none by default."""
-        return
+        quantize pass): VQ experts."""
+        geometry = {self._vq_path(p): g for p, g in self.vq_modules.items()}
+        vq_experts.swap(getattr(self, "model", None), self.m, mw, geometry,
+                        self.LABEL)
+
+    def _vq_path(self, path: str) -> str:
+        """The module path of the VQ matrix the sidecar has at `path`."""
+        return self.to_module(f"{path}.codes").removesuffix(".codes")
 
     def bind(self, w: dict) -> dict:
         """Shape this head to sidecar tensors and check it matches them
@@ -312,15 +324,25 @@ class PackedSidecar(ABC):
                 for k, v in tree_flatten(self.m.parameters())}
 
     def save(self, path) -> dict:
-        """Write this head's sidecar (packed tensors, no recipe). -> them."""
+        """Write this head's sidecar (packed tensors; VQ experts' geometry
+        in the metadata, no other recipe). -> them."""
         flat = self.tensors()
-        mx.save_safetensors(str(path), flat, metadata={"format": "mlx"})
+        meta = {"format": "mlx"}
+        if self.vq_modules:
+            meta["vq_modules"] = json.dumps({
+                self.to_sidecar(f"{self._vq_path(p)}.codes")
+                .removesuffix(".codes"): g
+                for p, g in self.vq_modules.items()})
+        mx.save_safetensors(str(path), flat, metadata=meta)
         return flat
 
     @classmethod
     def from_sidecar(cls, model, arch, path):
         """A head for `model` filled from the sidecar at `path`."""
-        return cls(model, arch).load_weights(weight_files.load(path))
+        head = cls(model, arch)
+        head.vq_modules = json.loads(
+            weight_files.metadata(path).get("vq_modules") or "{}")
+        return head.load_weights(weight_files.load(path))
 
 
 class Markov(nn.Module):

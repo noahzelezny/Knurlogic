@@ -18,6 +18,7 @@ nothing else runs. Design: docs/design/drafting.md.
   registry.py         which head a family drafts with
   head_base.py        what every family's head shares (draft, graft, sidecar)
   coarse_projection.py  a cheaper lm_head for drafts
+  vq_experts.py       a head's VQ expert matrices, on the artifact's runtime
   batch_generator.py  the batch engine, drafting with an MTP head
   batch_loop.py       one-token drafting over a batch
   block_loop.py       K-token block drafting over a batch (DSpark, chained)

@@ -29,6 +29,10 @@ import numpy as np
 import pytest
 
 mx = pytest.importorskip("mlx.core")
+# mlx-lm binds its generation stream to the default device when it is first
+# imported: here, not under the CPU fixture below, or every later test in the
+# process generates on the CPU
+pytest.importorskip("mlx_lm.generate")
 
 from knurlogic.engine import register
 

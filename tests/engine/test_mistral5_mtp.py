@@ -12,6 +12,10 @@ import pytest
 from mlx import nn
 
 mx = pytest.importorskip("mlx.core")
+# mlx-lm binds its generation stream to the default device when it is first
+# imported: here, not under the CPU fixture below, or every later test in the
+# process generates on the CPU
+pytest.importorskip("mlx_lm.generate")
 
 import test_batch_drafting as TB
 
@@ -387,3 +391,121 @@ def test_a_sidecar_goes_before_the_bundled_head(params, tmp_path):
 def test_shards_without_a_head_have_none(tmp_path):
     d = _maker_folder(tmp_path / "m", {"norm.weight": mx.ones((D,))})
     assert mtp.find_head(d) is None
+
+
+# ------------------------------------------------- VQ experts in a sidecar
+
+#: a stand-in for the runtime a VQ artifact ships beside its Model class
+VQ_RUNTIME = """
+import mlx.core as mx
+import mlx.nn as nn
+from mlx_lm.models import mistral5 as arch
+
+
+class VQSwitchLinear(nn.Module):
+    def __init__(self, codes, codebook, vq_scales, group_size, pack_bits,
+                 in_features):
+        super().__init__()
+        self.codes, self.codebook, self.vq_scales = codes, codebook, vq_scales
+        self.group_size, self.pack_bits = group_size, pack_bits
+
+    def dense(self):
+        w = self.codebook[self.codes].flatten(-2)
+        return w * mx.repeat(self.vq_scales, self.group_size, axis=-1)
+
+    def __call__(self, x, indices, sorted_indices=False):
+        w = self.dense().swapaxes(-1, -2).astype(mx.float32)
+        return mx.gather_mm(x.astype(mx.float32), w,
+                            rhs_indices=indices).astype(x.dtype)
+
+
+class VQSwitchByInput(VQSwitchLinear):
+    def dense(self):
+        return super().dense().swapaxes(-1, -2)
+
+
+class Model(arch.Model):
+    def __init__(self, args):
+        super().__init__(args)
+"""
+
+
+def _vq_sidecar(path, params, **edit):
+    """The maker's head with VQ experts, fc2 stored by input -> its
+    geometry. `edit` changes fc2's record."""
+    moe = params["moe"]
+    n, h, lat = (moe["num_experts"], moe["expert_hidden_dim"],
+                 moe["expert_latent_dim"])
+    w = {k: v for k, v in _maker_tensors(params).items()
+         if not k.startswith("mtp_layers.0.experts.")}
+    meta = {}
+    for fc, out, width in (("fc1", h, lat), ("fc2", lat, h)):
+        by = fc == "fc2"
+        rows, across = (width, out) if by else (out, width)
+        at = f"mtp_layers.0.experts.{fc}"
+        meta[at] = {"experts": n, "out": out, "in": width, "k": 16, "dim": 2,
+                    "group": 32} | ({"by_input": True} if by else {})
+        w[f"{at}.codes"] = mx.random.randint(
+            0, 16, (n, rows, across // 2)).astype(mx.uint8)
+        w[f"{at}.codebook"] = mx.random.normal((16, 2)).astype(mx.float16)
+        w[f"{at}.vq_scales"] = mx.full((n, rows, across // 32),
+                                       width ** -0.5, mx.float16)
+    meta["mtp_layers.0.experts.fc2"] |= edit
+    mx.save_safetensors(str(path), w, metadata={
+        "format": "mlx", "vq_modules": json.dumps(meta)})
+    return meta
+
+
+def _vq_trunk(params):
+    ns: dict = {}
+    exec(VQ_RUNTIME, ns)
+    model = _trunk(params)
+    model.set_dtype(mx.bfloat16)
+    model.__class__ = ns["Model"]
+    return model, ns
+
+
+@pytest.mark.parametrize("width", [128, 7168])
+def test_vq_experts_run_whole_on_the_artifacts_runtime(params, tmp_path,
+                                                       monkeypatch, width):
+    """Flash's 7168-wide second matrix too, which MXFP4 cuts in four."""
+    from mlx_lm.generate import BatchGenerator
+
+    from knurlogic.engine.mtp.batch_generator import MTPBatchGenerator
+    monkeypatch.setenv("KNURLOGIC_MTP_BATCH_MAX_ROWS", "8")
+    params["moe"] = dict(params["moe"], expert_hidden_dim=width)
+    model, runtime = _vq_trunk(params)
+    side = tmp_path / "mtp-head-vq.safetensors"
+    _vq_sidecar(side, params)
+    head, spec = registry.load_head(model, sidecar=side)
+    assert spec.name == "mistral5"
+    experts = head.m.layers[0].ffn.experts
+    assert type(experts.fc1) is runtime["VQSwitchLinear"]
+    assert type(experts.fc2) is runtime["VQSwitchByInput"]
+    assert experts.fc2.codes.shape[1] == width
+    prompts = _prompts(1)
+    plain = _generate(BatchGenerator, model, prompts=prompts)
+    stats: dict = {}
+    assert _generate(MTPBatchGenerator, model, head, stats=stats,
+                     prompts=prompts) == plain
+    assert 0 < stats["accepted"] < stats["steps"]
+    # saved again it still says how to read itself
+    head.save(tmp_path / "again.safetensors")
+    again, _ = registry.load_head(model, sidecar=tmp_path / "again.safetensors")
+    ids = mx.array([prompts[0]])
+    assert mx.array_equal(_drafts(head, model, ids),
+                          _drafts(again, model, ids)).item()
+
+
+def test_vq_experts_that_cannot_be_run_are_refused(params, tmp_path):
+    model, _ = _vq_trunk(params)
+    side = tmp_path / "mtp-head-vq.safetensors"
+    _vq_sidecar(side, params, experts=8)
+    with pytest.raises(ValueError, match="8 experts of"):
+        registry.load_head(model, sidecar=side)
+    _vq_sidecar(side, params, dim=4)
+    with pytest.raises(ValueError, match="shape mismatch"):
+        registry.load_head(model, sidecar=side)
+    _vq_sidecar(side, params)
+    with pytest.raises(ValueError, match="bundled VQ runtime"):
+        registry.load_head(_trunk(params), sidecar=side)

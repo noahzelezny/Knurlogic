@@ -48,6 +48,10 @@ own output for each further draft; the maker's `mtp.depth` is 3
                    manifest's `bundled`). The trunk's load drops them; the
                    head reads them again from the same files. A
                    `mtp-head-q6.safetensors` beside the model goes first.
+  VQ experts       a sidecar may hold its routed experts VQ, as deepseek_v4's:
+                   `engine/mtp/vq_experts` builds them on the artifact's own
+                   runtime from the sidecar's `vq_modules` metadata (a trellis
+                   code's shape alone does not say its width).
   what it reads    the trunk's hidden state after its three residual streams
                    are read into one, through the trunk's final norm, and the
                    next token's embedding. A further draft reads the head's

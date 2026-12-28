@@ -12,6 +12,10 @@ The attention and the MoE are the trunk's own classes. With
 the attention; without it (Flash) they read what the shared expert reads.
 A further draft takes the block's normed output in place of the trunk's.
 
+Its routed experts may be VQ instead (engine/mtp/vq_experts): one stack each at
+`mtp_layers.0.experts.fc1` and `.fc2`, run whole, with their geometry in the
+sidecar's `vq_modules` metadata.
+
 The maker ships the head in the trunk's shards as `mtp_*` tensors:
 `module_tensors` lays those out for the module. A sidecar this class saved
 (`PackedSidecar.save`) holds the module's own names and loads as it is.
@@ -83,11 +87,23 @@ class _Module(nn.Module):
         return self.norm(self.layers[0](x, cache))
 
 
+def _module_name(k: str) -> str:
+    """A tensor's path in the module: the maker's `mtp_*` name mapped, the
+    module's own as it is."""
+    root, rest = k.split(".", 1)
+    if root == "mtp_layers":
+        layer, name = rest.split(".", 1)
+        ffn = "" if name.startswith(_OUTSIDE_FFN) else "ffn."
+        return f"layers.{layer}.{ffn}{name}"
+    return f"{_NAMES.get(root, root)}.{rest}"
+
+
 def module_tensors(w: dict, cfg) -> dict:
     """The maker's `mtp_*` tensors under the module's names: FP8 weights
-    rounded at their `qscale_weight`, the experts stacked in MXFP4. Tensors
-    already under those names pass through; Flash's second expert matrix is
-    cut in the reference's four parts either way."""
+    rounded at their `qscale_weight`, the experts stacked in MXFP4 (or, VQ,
+    already one stack each). Tensors under the module's names pass through;
+    Flash's second MXFP4 expert matrix is cut in the reference's four parts
+    either way."""
     from mlx_lm.models.mistral5.weights import (
         apply_scales,
         pack_experts,
@@ -98,16 +114,10 @@ def module_tensors(w: dict, cfg) -> dict:
         return partition_experts(w, cfg.moe)
     apply_scales(w)
     out: dict = {}
-    pack_experts(w, "mtp_layers.0.", "layers.0.ffn.", cfg.moe["num_experts"],
-                 out)
-    for k, v in w.items():
-        root, rest = k.split(".", 1)
-        if root == "mtp_layers":
-            layer, name = rest.split(".", 1)
-            ffn = "" if name.startswith(_OUTSIDE_FFN) else "ffn."
-            out[f"layers.{layer}.{ffn}{name}"] = v
-        else:
-            out[f"{_NAMES.get(root, root)}.{rest}"] = v
+    if "mtp_layers.0.experts.0.w1.weight" in w:
+        pack_experts(w, "mtp_layers.0.", "layers.0.ffn.",
+                     cfg.moe["num_experts"], out)
+    out |= {_module_name(k): v for k, v in w.items()}
     return partition_experts(out, cfg.moe)
 
 
@@ -117,6 +127,7 @@ class Mistral5Head(DraftHead, PackedSidecar):
     LABEL = "the Mistral 5 MTP head"
 
     def __init__(self, model, arch):
+        self.model = model
         text = text_model(model)
         self.args = cfg = text.config
         layers = (cfg.mtp or {}).get("n_layers", 0)
@@ -134,10 +145,24 @@ class Mistral5Head(DraftHead, PackedSidecar):
 
     # ----------------------------------------------------------- weights
     def to_module(self, k: str) -> str:
-        return k
+        return _module_name(k)
 
     def to_sidecar(self, k: str) -> str:
         return k
+
+    def _prepare(self, mw: dict) -> None:
+        moe = self.args.moe
+        latent, hidden = moe["expert_latent_dim"], moe["expert_hidden_dim"]
+        for path, g in self.vq_modules.items():
+            want = ((hidden, latent) if path.endswith(".fc1")
+                    else (latent, hidden))
+            if (g["experts"], g["out"], g["in"]) != (moe["num_experts"],
+                                                     *want):
+                raise ValueError(f"{self.LABEL}: {path} is {g['experts']} "
+                                 f"experts of {g['out']} x {g['in']}; this "
+                                 f"trunk's are {moe['num_experts']} of "
+                                 f"{want[0]} x {want[1]}")
+        super()._prepare(mw)
 
     def load_weights(self, w: dict):
         """Fill from the maker's `mtp_*` tensors, or a saved sidecar's. The
