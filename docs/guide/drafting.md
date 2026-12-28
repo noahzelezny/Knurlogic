@@ -14,8 +14,9 @@ tokens either can come out.
 
 | family | drafting |
 |---|---|
-| Qwen 3.5 / 3.6, Qwen 3.8, GLM-5 | if the model has a head packed beside it |
-| Gemma 4, DeepSeek-V4 | no |
+| Qwen 3.5 / 3.6, Qwen 3.8, GLM-5, DeepSeek-V4 | if the model has a head packed beside it |
+| Mistral 5 | the same, or the maker's own inside the model's files |
+| Gemma 4 | no |
 
 ```bash
 knurlogic mtp                 # every model on this Mac

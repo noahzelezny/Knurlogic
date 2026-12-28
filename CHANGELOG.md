@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+### Mistral 5 (NemoChonk Nano and Flash)
+
+* New family `mistral5`: text, images, tool calls, the low / high / max
+  thinking levels, the maker's drafting head, saved prompt caches and the
+  pipeline split. Nano runs from the maker's own files, unconverted; Flash
+  is served from a VQ build. The tensor split is refused by name.
+* Drafting changes no token of a reply: checked on Nano's and Flash's real
+  weights. It drafts three tokens a step (`KNURLOGIC_MTP_CHAIN` changes it).
+* A drafting head's experts may be VQ, read by the head file's own
+  `vq_modules` record and run on the model's own `model.py`.
+
+### Speed and memory
+
+* Every family's decode step starts on the GPU while Python still builds it.
+  Qwen3.6-35B-A3B 4-bit on an M4 Max: 76 to 89 tok/s, three requests at once
+  168 to 190, the same text. One Mac and pipeline splits; tensor splits run
+  as before.
+* A model near the size of a Mac's memory loads without swapping: its files
+  are dropped from macOS's file cache as they are read, where the two copies
+  used to meet and macOS compressed and swapped the model. Loading 104 GiB on
+  a 128 GiB M4 Max: 75 GiB compressed and 2 GB swapped before, neither now.
+
+### Page
+
+* The room a model leaves for context counts what reading a prompt really
+  takes (it said 8k tokens for a model that had read 30k), and follows what a
+  running model has measured since.
+* A model that failed or is being relaunched on another Mac is listed.
+* `/v1/prompt-cache` calls take `<id>@<machine>` or `X-Knurlogic-Machine`,
+  as chats do, when a model runs on two Macs.
+
 ### Prompt cache
 
 * Two requests of one keep-latest session running at the same time (a

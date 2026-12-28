@@ -7,6 +7,7 @@
   allowance.py  the most memory knurlogic may use here, a person's setting
   footprint.py  where memory went: vm_stat's used/available, and every
                 process's footprint by runtime (memory_map)
+  file_cache.py what macOS keeps cached of files, and dropping it
   pressure.py   macOS's pressure level and this process's compressed bytes
 
 What a model needs is tuning/fit.py's; the serving process's guard is

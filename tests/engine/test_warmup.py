@@ -130,3 +130,47 @@ def test_a_load_starts_its_steps_early_but_on_a_tensor_split(
     h.load(str(path))
     assert h.state == "ready"
     assert seen == ([h.model] if starts else [])
+
+
+@pytest.mark.parametrize("memory, large", [(8192, True), (1 << 30, False)])
+def test_a_large_models_files_leave_the_cache_as_they_are_read(
+        monkeypatch, tmp_path, memory, large):
+    """4 KiB of arrays: over DROP_FILES_ABOVE of an 8 KiB machine, not of a
+    large one, whose files stay cached for the next load."""
+    from types import SimpleNamespace
+
+    import mlx.core as mx
+    seen = []
+
+    class Files:
+        def __init__(self, files):
+            seen.append(tuple(files))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def drop(self):
+            seen.append("drop")
+    monkeypatch.setattr(H, "Cached", Files)
+    monkeypatch.setattr(H, "LOAD_BATCH_BYTES", 1024)
+    monkeypatch.setattr(H, "read_memory",
+                        lambda: SimpleNamespace(total_bytes=memory))
+    H.evaluate_everything([mx.zeros((256,)) + i for i in range(4)],
+                          [tmp_path / "w"])
+    assert seen[0] == ((tmp_path / "w",) if large else ())
+    # after each batch and at the end; no file, nothing to drop
+    assert seen.count("drop") == 5
+
+
+def test_memory_is_wired_from_before_the_first_weight(host, monkeypatch):
+    h, path = host
+    order = []
+    monkeypatch.setattr(H, "keep_resident", lambda: order.append("wire"))
+    real = H.ModelHost._weights
+    monkeypatch.setattr(H.ModelHost, "_weights", lambda *a: order.append(
+        "read") or real(*a))
+    h.load(str(path))
+    assert order == ["wire", "read"]

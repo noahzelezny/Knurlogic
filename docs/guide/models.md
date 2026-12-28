@@ -1,7 +1,8 @@
 # Getting models
 
 Knurlogic runs models in MLX format (safetensors with a `config.json`).
-GGUF is not supported.
+GGUF is not supported. Mistral 5 also runs from the maker's own files
+(`params.json`, `consolidated*.safetensors`, `tekken.json`), unconverted.
 
 ## Supported families
 
@@ -12,7 +13,8 @@ GGUF is not supported.
 | Qwen4 | `qwen4_moe` | yes | if the model has a head | yes |
 | Gemma 4 | `gemma4`, `gemma4_text` | yes | no | yes |
 | GLM-5 | `glm5_next` | yes | if the model has a head | yes |
-| DeepSeek-V4 | `deepseek_v4` | no | no | no |
+| DeepSeek-V4 | `deepseek_v4` | the Vision-Exp model | if the model has a head (Vision-Exp: DSpark block drafting) | no |
+| Mistral 5 (NemoChonk) | `mistral5` | yes | if the model has a head (three drafts a step) | no |
 
 VQ-quantized models of these families are supported. A VQ model ships its
 own `model.py`, and that file is what runs it; one without it is refused

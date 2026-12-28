@@ -1,7 +1,7 @@
 # Images
 
-Qwen 3.5 / 3.6, Qwen 3.8, Gemma 4 and GLM-5 models read images as well as
-text. DeepSeek-V4 is text only. `GET /v1/models` lists `vision` in
+Qwen 3.5 / 3.6, Qwen 3.8, Gemma 4, GLM-5 and Mistral 5 models read images as
+well as text; of DeepSeek-V4, the Vision-Exp model does. `GET /v1/models` lists `vision` in
 `capabilities` when the loaded model takes images.
 
 ## Sending an image

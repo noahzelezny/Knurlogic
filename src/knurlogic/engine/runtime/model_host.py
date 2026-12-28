@@ -21,11 +21,16 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from functools import partial
+from pathlib import Path
 
 from knurlogic.engine.arrays import arrays_of
 from knurlogic.engine.model import state
 from knurlogic.engine.mtp import binding
 from knurlogic.engine.split.marker import LOAD_STOP
+from knurlogic.machine.artifact import weights_glob
+from knurlogic.machine.memory.file_cache import Cached
+from knurlogic.machine.memory.wired import read as read_memory
 from knurlogic.machine.units import GIB
 
 logger = logging.getLogger(__name__)
@@ -40,10 +45,17 @@ class LoadCancelled(RuntimeError):
     """The load was stopped between batches (LOAD_STOP)."""
 
 
-def evaluate_everything(model) -> int:
+#: a model holding more than this share of the machine's memory has its files
+#: dropped from macOS's file cache as they are read: twice it would not fit
+#: beside everything else. A smaller one's stay, and load again from memory.
+DROP_FILES_ABOVE = 0.4
+
+
+def evaluate_everything(model, files=()) -> int:
     """mx.eval every array the model holds (arrays_of), in ~1 GiB batches
     in the model's own order (a layer's arrays together); returns how many.
     The load pays for the whole read, so the first request does not.
+    `files`: what they are read from (DROP_FILES_ABOVE).
 
     One mx.eval of everything could not be stopped: a rank killed inside it
     (a cluster load cancelled mid-read) left the GPU's utilization counter
@@ -51,19 +63,35 @@ def evaluate_everything(model) -> int:
     the load raises LoadCancelled with nothing in flight."""
     import mlx.core as mx
     arrays = arrays_of(model, unique=True)
+    total = sum(int(getattr(a, "nbytes", 0) or 0) for a in arrays)
+    if total <= DROP_FILES_ABOVE * read_memory().total_bytes:
+        files = ()
     batch, size = [], 0
-    for a in arrays:
-        batch.append(a)
-        size += int(getattr(a, "nbytes", 0) or 0)
-        if size >= LOAD_BATCH_BYTES:
-            if LOAD_STOP.is_set():
-                raise LoadCancelled("the load was stopped")
-            mx.eval(batch)
-            batch, size = [], 0
-    if LOAD_STOP.is_set():
-        raise LoadCancelled("the load was stopped")
-    mx.eval(batch)
+    with Cached(files) as cached:
+        for a in arrays:
+            batch.append(a)
+            size += int(getattr(a, "nbytes", 0) or 0)
+            if size >= LOAD_BATCH_BYTES:
+                if LOAD_STOP.is_set():
+                    raise LoadCancelled("the load was stopped")
+                mx.eval(batch)
+                cached.drop()
+                batch, size = [], 0
+        if LOAD_STOP.is_set():
+            raise LoadCancelled("the load was stopped")
+        mx.eval(batch)
+        cached.drop()
     return len(arrays)
+
+
+def keep_resident() -> None:
+    """Let MLX wire what it allocates, up to the GPU's working set, from
+    before the first weight is read (the generator set it, after the load):
+    macOS then takes other memory first, while the GPU has run lately."""
+    import mlx.core as mx
+    if mx.metal.is_available():
+        mx.set_wired_limit(
+            mx.device_info()["max_recommended_working_set_size"])
 
 
 class ModelHost:
@@ -185,6 +213,7 @@ class ModelHost:
             with loadlock.model_load(path, "runtime.model_host",
                                      wait_s=self.load_wait_s):
                 t1 = time.monotonic()
+                keep_resident()
                 self.model, self.tokenizer = self._weights(path, lazy)
                 t2 = time.monotonic()
                 self._quantize_kv()
@@ -288,8 +317,11 @@ class ModelHost:
         """`lazy`: _split_lazily's (model, tokenizer), evaluated here."""
 
         from knurlogic.engine.model.loading import load_unlocked
+        evaluate = partial(evaluate_everything, files=sorted(
+            Path(path).glob(weights_glob(path))))
         if lazy is None:
-            model, tok = load_unlocked(path, self.executes_artifact_code)
+            model, tok = load_unlocked(path, self.executes_artifact_code,
+                                       lazy=True)
             # Evaluate EVERY parameter here, inside the load. A model that
             # runs its own bundled model.py need not take mlx-lm's own
             # evaluation, and weights left lazy are read by the first
@@ -298,12 +330,12 @@ class ModelHost:
             # is NOT everything a bundled model holds: it skips arrays in
             # "_"-named attributes and in plain (non-Module) containers, and
             # those are read from disk by the first request.
-            evaluate_everything(model)
+            evaluate(model)
             return model, tok
         model, tok = lazy
         # in its turn, and from a peer's disk when the job's plan says so
         from knurlogic.engine.split import weights
-        weights.read_share(model, evaluate_everything)
+        weights.read_share(model, evaluate)
         return model, tok
 
     def _pad_matmuls(self) -> None:

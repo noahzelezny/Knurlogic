@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import json
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 import mlx.core as mx
@@ -249,7 +251,7 @@ class PackedSidecar(ABC):
     #: runtime VQ experts run on (set by the subclass)
     model: nn.Module
     #: {sidecar path: geometry} of VQ experts, from the sidecar's metadata
-    vq_modules: dict = {}
+    vq_modules: Mapping[str, dict] = MappingProxyType({})
 
     @staticmethod
     def own_names(own: dict, k: str, *, back: bool = False) -> str:
