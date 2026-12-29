@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.12
 
 ### Mistral 5 (NemoChonk Nano and Flash)
 
